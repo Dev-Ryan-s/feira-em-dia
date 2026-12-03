@@ -9,7 +9,7 @@ process.env.NODE_ENV = "test";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
-const { generateSecret, generateSync } = require("otplib");
+const { authenticator } = require("otplib");
 
 const configured = Boolean(
     process.env.DATABASE_URL &&
@@ -236,7 +236,7 @@ test("API de feira, autenticacao, historico e isolamento entre contas", {
     });
     assert.equal(totpSetup.response.status, 200);
     const totpSecret = totpSetup.body.secret;
-    const totpCode = generateSync({ secret: totpSecret });
+    const totpCode = authenticator.generate(totpSecret);
     const totpEnable = await request("/api/auth/2fa/totp/enable", {
         method:"POST",
         cookie:firstUser.cookie,
@@ -252,7 +252,7 @@ test("API de feira, autenticacao, historico e isolamento entre contas", {
     assert.equal(totpLogin.body.requiresTwoFactor, true);
     const totpVerify = await request("/api/auth/2fa/verify", {
         method:"POST",
-        body:JSON.stringify({ challengeId:totpLogin.body.challengeId, code:generateSync({secret:totpSecret}) })
+        body:JSON.stringify({ challengeId:totpLogin.body.challengeId, code:authenticator.generate(totpSecret) })
     });
     assert.equal(totpVerify.response.status, 200);
     firstUser.cookie = totpVerify.cookie;
@@ -261,7 +261,7 @@ test("API de feira, autenticacao, historico e isolamento entre contas", {
         method:"POST",
         body:JSON.stringify({
             challengeId:totpLogin.body.challengeId,
-            code:generateSync({secret:totpSecret})
+            code:authenticator.generate(totpSecret)
         })
     });
     assert.equal(reusedTotpChallenge.response.status, 401);

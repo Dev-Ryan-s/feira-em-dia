@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { generateSecret, generateSync, verifySync } = require("otplib");
+const { authenticator } = require("otplib");
 const {
     timingSafeHash,
     randomCode,
@@ -27,7 +27,7 @@ test("hashes nao armazenam o valor original e a verificacao por timing-safe func
 });
 
 test("segredos TOTP usam AES-GCM autenticado", () => {
-    const secret = generateSecret();
+    const secret = authenticator.generateSecret();
     const encrypted = encryptSecret(secret);
     assert.notEqual(encrypted, secret);
     assert.equal(decryptSecret(encrypted), secret);
@@ -35,10 +35,10 @@ test("segredos TOTP usam AES-GCM autenticado", () => {
 });
 
 test("TOTP RFC 6238 valida codigo e rejeita codigo diferente", () => {
-    const secret = generateSecret();
-    const code = generateSync({ secret });
-    assert.equal(verifySync({ secret, token: code, epochTolerance: 30 }).valid, true);
-    assert.equal(verifySync({ secret, token: "000000", epochTolerance: 30 }).valid, false);
+    const secret = authenticator.generateSecret();
+    const code = authenticator.generate(secret);
+    assert.equal(authenticator.check(code, secret), true);
+    assert.equal(authenticator.check("000000", secret), false);
 });
 
 test("codigos de recuperacao tem entropia e formato legivel", () => {

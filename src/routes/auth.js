@@ -2,7 +2,7 @@ const express = require("express");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
 const qrcode = require("qrcode");
-const { generateSecret, generateURI, verifySync } = require("otplib");
+const { authenticator } = require("otplib");
 const { pool } = require("../db");
 const { authenticate, setSessionCookie, clearSessionCookie } = require("../auth");
 const { timingSafeHash, randomCode, randomToken, encryptSecret, decryptSecret, recoveryCode, strongPassword } = require("../security");
@@ -129,8 +129,8 @@ router.post("/2fa/totp/setup", authenticate, async (req,res,next) => {
     try {
         const found = await pool.query("SELECT email FROM users WHERE id=$1",[req.user.id]);
         if (!found.rows[0]) return res.status(404).json({error:"Conta nao encontrada."});
-        const secret = generateSecret();
-        const uri = generateURI({issuer:"Feira em Dia",label:found.rows[0].email,secret});
+        const secret = authenticator.generateSecret();
+        const uri = authenticator.keyuri(found.rows[0].email, "Feira em Dia", secret);
         const qrCode = await qrcode.toDataURL(uri);
         return res.json({secret,qrCode});
     } catch (error) { return next(error); }
@@ -141,7 +141,7 @@ router.post("/2fa/totp/enable", authenticate, async (req,res,next) => {
     const code = String(req.body.code || "");
     if (!secret || !/^\d{6}$/.test(code)) return res.status(400).json({error:"Informe o segredo e o codigo."});
     try {
-        const verification = verifySync({secret,token:code,epochTolerance:30});
+        const verification = { valid: authenticator.check(code, secret) };
         if (!verification.valid) return res.status(400).json({error:"Codigo TOTP invalido."});
         await pool.query(
             `UPDATE users SET totp_secret_encrypted=$2,totp_enabled=TRUE,two_factor_method='totp' WHERE id=$1`,
@@ -607,7 +607,7 @@ router.post("/2fa/verify", async (req,res,next) => {
         let valid = false;
         if (challenge.method === "totp" && challenge.totp_enabled) {
             const secret = decryptSecret(challenge.totp_secret_encrypted);
-            const verification = verifySync({secret,token:code,epochTolerance:30});
+            const verification = { valid: authenticator.check(code, secret) };
             if (verification.valid) {
                 const window = Math.floor(Date.now()/30000);
                 const used = await client.query(
