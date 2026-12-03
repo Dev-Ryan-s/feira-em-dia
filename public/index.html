@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#176b50">
+    <meta name="description" content="Organize suas compras, acompanhe seu orçamento e compare suas feiras.">
+    <title>Feira em Dia</title>
+    <script>
+        (function () {
+            var preference = localStorage.getItem("feira-theme") || "auto";
+            var resolved = preference === "auto"
+                ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+                : preference;
+            document.documentElement.dataset.themePreference = preference;
+            document.documentElement.dataset.theme = resolved;
+            document.querySelector("meta[name='theme-color']").setAttribute(
+                "content",
+                resolved === "dark" ? "#102d24" : "#176b50"
+            );
+        })();
+    </script>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+</head>
+<body>
+    <div class="page-shell">
+        <header class="topbar">
+            <a class="brand" href="/" aria-label="Feira em Dia - início">
+                <span class="brand-mark" aria-hidden="true">F</span>
+                <span>Feira em Dia</span>
+            </a>
+            <button id="themeToggle" class="theme-toggle" type="button" aria-label="Alternar tema" title="Alternar tema">
+                <span class="theme-icon" aria-hidden="true">☀</span>
+            </button>
+            <div id="accountBar" class="account-bar" hidden>
+                <span id="userGreeting"></span>
+                <button id="securityButton" class="button button-quiet" type="button">Segurança</button>
+                <button id="logoutButton" class="button button-quiet" type="button">Sair</button>
+            </div>
+        </header>
+
+        <main>
+            <section id="authView" class="auth-layout">
+                <div class="auth-intro">
+                    <span class="eyebrow">Sua rotina mais leve</span>
+                    <h1>Sua feira mais organizada<br><span>e econômica!</span></h1>
+                    <p>Planeje suas compras, acompanhe o orçamento e descubra quando os preços mudam ao longo do tempo.</p>
+                    <div class="auth-highlights">
+                        <span>✓ Lista organizada por categoria</span>
+                        <span>✓ Histórico privado da sua conta</span>
+                        <span>✓ Comparação entre feiras</span>
+                    </div>
+                </div>
+
+                <section class="auth-card">
+                    <div class="auth-tabs" role="tablist" aria-label="Acesso à conta">
+                        <button id="loginTab" class="auth-tab is-active" type="button" role="tab" aria-selected="true">Entrar</button>
+                        <button id="registerTab" class="auth-tab" type="button" role="tab" aria-selected="false">Criar conta</button>
+                    </div>
+
+                    <form id="loginForm" class="auth-form">
+                        <h2>Bem-vindo de volta</h2>
+                        <p>Acesse sua lista e seu histórico.</p>
+                        <label for="loginEmail">E-mail</label>
+                        <input id="loginEmail" name="email" type="email" autocomplete="email" required maxlength="254">
+                        <label for="loginPassword">Senha</label>
+                        <input id="loginPassword" name="password" type="password" autocomplete="current-password" required>
+                        <button class="button button-primary button-wide" type="submit">Entrar na minha conta</button>
+                        <button id="forgotPasswordButton" class="button button-quiet button-wide" type="button">Esqueci minha senha</button>
+                    </form>
+
+                    <form id="registerForm" class="auth-form" hidden>
+                        <h2>Comece por aqui</h2>
+                        <p>Crie sua conta para guardar suas feiras.</p>
+                        <label for="registerName">Nome</label>
+                        <input id="registerName" name="name" type="text" autocomplete="name" required maxlength="100">
+                        <label for="registerEmail">E-mail</label>
+                        <input id="registerEmail" name="email" type="email" autocomplete="email" required maxlength="254">
+                        <label for="registerPassword">Senha <span class="field-hint">mínimo de 8 caracteres</span></label>
+                        <input id="registerPassword" name="password" type="password" autocomplete="new-password" minlength="8" required>
+                        <label for="registerPasswordConfirm">Confirme a senha</label>
+                        <input id="registerPasswordConfirm" name="passwordConfirm" type="password" autocomplete="new-password" minlength="8" required>
+                        <button class="button button-primary button-wide" type="submit">Criar minha conta</button>
+                    </form>
+
+                    <form id="confirmEmailForm" class="auth-form" hidden>
+                        <h2>Confirme seu e-mail</h2>
+                        <p>Digite o código de seis dígitos enviado para seu e-mail.</p>
+                        <input id="confirmEmail" name="email" type="hidden">
+                        <label for="confirmCode">Código</label>
+                        <input id="confirmCode" name="code" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required>
+                        <button class="button button-primary button-wide" type="submit">Confirmar e-mail</button>
+                        <button id="resendConfirmationButton" class="button button-secondary button-wide" type="button">Reenviar código</button>
+                    </form>
+
+                    <form id="twoFactorForm" class="auth-form" hidden>
+                        <h2>Verificação em duas etapas</h2>
+                        <p id="twoFactorMessage">Digite o código do seu segundo fator.</p>
+                        <input id="twoFactorChallenge" name="challengeId" type="hidden">
+                        <label for="twoFactorCode">Código</label>
+                        <input id="twoFactorCode" name="code" type="text" autocomplete="one-time-code" maxlength="30" required>
+                        <button class="button button-primary button-wide" type="submit">Validar e entrar</button>
+                        <button id="useRecoveryButton" class="button button-secondary button-wide" type="button">Usar código de recuperação</button>
+                    </form>
+
+                    <form id="resetPasswordForm" class="auth-form" hidden>
+                        <h2>Recuperar senha</h2>
+                        <p>Informe o e-mail cadastrado para receber o link seguro de redefinição.</p>
+                        <label for="resetEmail">E-mail</label>
+                        <input id="resetEmail" name="email" type="email" required>
+                        <button class="button button-primary button-wide" type="submit">Enviar instruções</button>
+                    </form>
+                </section>
+            </section>
+
+            <section id="appView" hidden>
+                <div class="welcome-row">
+                    <div>
+                        <span class="eyebrow">Seu espaço de compras</span>
+                        <h1>Organize tudo <span>em dia.</span></h1>
+                    </div>
+                </div>
+
+                <nav class="hub-nav" aria-label="Seções principais">
+                    <button class="hub-tab is-active" type="button" data-hub="fair"><span>01</span> Início</button>
+                    <button class="hub-tab" type="button" data-hub="products"><span>02</span> Minha Feira</button>
+                    <button class="hub-tab" type="button" data-hub="history"><span>03</span> Histórico</button>
+                    <button class="hub-tab" type="button" data-hub="compare"><span>04</span> Comparar Preços</button>
+                    <button class="hub-tab" type="button" data-hub="categories"><span>05</span> Categorias</button>
+                    <button class="hub-tab" type="button" data-hub="settings"><span>06</span> Configurações</button>
+                </nav>
+
+                <section id="fairHub" class="hub-panel">
+                    <div class="section-heading">
+                        <div>
+                            <span class="eyebrow">Planejamento atual</span>
+                            <h2>Minha feira</h2>
+                        </div>
+                        <button id="newFairButton" class="button button-secondary" type="button">＋ Nova feira</button>
+                    </div>
+
+                    <div class="fair-title-row">
+                        <label class="sr-only" for="fairName">Nome da feira</label>
+                        <input id="fairName" class="fair-name-input" type="text" maxlength="120" aria-label="Nome da feira">
+                        <span class="draft-badge"><span></span> Rascunho</span>
+                    </div>
+
+                    <div class="summary-grid">
+                        <article class="summary-card budget-summary">
+                            <div class="summary-label">Orçamento</div>
+                            <label class="money-input-wrap" for="fairBudget">
+                                <span>R$</span>
+                                <input id="fairBudget" type="number" min="0" step="0.01" inputmode="decimal" aria-label="Orçamento">
+                            </label>
+                            <small>Defina o quanto deseja gastar</small>
+                        </article>
+                        <article class="summary-card">
+                            <div class="summary-label">Total estimado</div>
+                            <strong id="estimatedTotal" class="summary-value">R$ 0,00</strong>
+                            <small id="productCount">0 produtos na lista</small>
+                        </article>
+                        <article class="summary-card">
+                            <div class="summary-label">Comprados</div>
+                            <strong id="purchasedTotal" class="summary-value">R$ 0,00</strong>
+                            <small id="progressLabel">0 de 0 produtos</small>
+                        </article>
+                        <article class="summary-card">
+                            <div class="summary-label">Saldo do orçamento</div>
+                            <strong id="budgetBalance" class="summary-value">R$ 0,00</strong>
+                            <div class="mini-progress"><span id="progressFill"></span></div>
+                        </article>
+                    </div>
+
+                    <section class="panel-card product-panel">
+                        <div class="section-heading compact-heading">
+                            <div>
+                                <h3>Adicionar produto</h3>
+                                <p>Inclua os itens e ajuste os detalhes quando quiser.</p>
+                            </div>
+                        </div>
+                        <form id="productForm" class="product-form">
+                            <label>Produto
+                                <input id="productName" type="text" maxlength="120" placeholder="Ex.: Arroz" required>
+                            </label>
+                            <label>Categoria
+                                <select id="productCategory" required></select>
+                            </label>
+                            <label>Quantidade
+                                <input id="productQuantity" type="number" min="0" step="any" value="1" inputmode="decimal" required>
+                            </label>
+                            <label>Unidade
+                                <input id="productUnit" type="text" maxlength="24" placeholder="kg, unidade..." value="unidade" required>
+                            </label>
+                            <label>Preço unitário
+                                <span class="input-prefix"><span>R$</span><input id="productPrice" type="number" min="0" step="0.01" value="0" inputmode="decimal" required></span>
+                            </label>
+                            <button class="button button-primary add-product-button" type="submit">Adicionar à lista</button>
+                        </form>
+                    </section>
+
+                    <section class="panel-card list-panel">
+                        <div class="section-heading compact-heading list-toolbar">
+                            <div>
+                                <h3>Lista de produtos</h3>
+                                <p>Marque o que já colocou no carrinho.</p>
+                            </div>
+                            <label class="search-wrap">
+                                <span aria-hidden="true">⌕</span>
+                                <input id="productSearch" type="search" placeholder="Buscar produto" autocomplete="off">
+                            </label>
+                        </div>
+                        <div id="productList" class="product-list"></div>
+                        <div id="emptyProducts" class="empty-state" hidden>
+                            <span class="empty-icon" aria-hidden="true">＋</span>
+                            <strong>Sua lista está vazia</strong>
+                            <p>Adicione seu primeiro produto acima.</p>
+                        </div>
+                    </section>
+
+                    <div class="save-bar">
+                        <div>
+                            <strong>Pronto para guardar esta feira?</strong>
+                            <span>Ela ficará disponível no seu histórico.</span>
+                        </div>
+                        <button id="saveFairButton" class="button button-primary" type="button">Finalizar e salvar feira</button>
+                    </div>
+                </section>
+
+                <section id="categoryHub" class="hub-panel" hidden>
+                    <div class="section-heading">
+                        <div>
+                            <span class="eyebrow">Organização</span>
+                            <h2>Categorias</h2>
+                        </div>
+                    </div>
+                    <section class="panel-card category-manager">
+                        <div class="category-manager-copy">
+                            <h3>Suas categorias</h3>
+                            <p>Adicione categorias personalizadas para organizar a lista.</p>
+                        </div>
+                        <form id="categoryForm" class="category-form">
+                            <label class="sr-only" for="categoryName">Nova categoria</label>
+                            <input id="categoryName" type="text" maxlength="80" placeholder="Nome da categoria" required>
+                            <button class="button button-secondary" type="submit">Adicionar categoria</button>
+                        </form>
+                        <div id="categoryList" class="category-chips"></div>
+                    </section>
+                </section>
+
+                <section id="historyHub" class="hub-panel" hidden>
+                    <div class="section-heading">
+                        <div>
+                            <span class="eyebrow">Suas compras anteriores</span>
+                            <h2>Histórico</h2>
+                        </div>
+                    </div>
+                    <div id="historyList" class="history-list"></div>
+                    <div id="emptyHistory" class="empty-state" hidden>
+                        <span class="empty-icon" aria-hidden="true">◷</span>
+                        <strong>Nenhuma feira salva ainda</strong>
+                        <p>Quando finalizar uma feira, ela aparecerá aqui.</p>
+                    </div>
+                    <section id="fairDetails" class="panel-card details-panel" hidden></section>
+                </section>
+
+                <section id="compareHub" class="hub-panel" hidden>
+                    <div class="section-heading">
+                        <div>
+                            <span class="eyebrow">Acompanhe os preços</span>
+                            <h2>Comparação de feiras</h2>
+                        </div>
+                    </div>
+                    <section class="panel-card compare-picker">
+                        <p>Escolha duas feiras salvas para comparar valores e quantidades produto por produto.</p>
+                        <div class="compare-fields">
+                            <label>Feira anterior
+                                <select id="olderFair"></select>
+                            </label>
+                            <span class="compare-arrow" aria-hidden="true">→</span>
+                            <label>Feira atual
+                                <select id="newerFair"></select>
+                            </label>
+                            <button id="compareButton" class="button button-primary" type="button">Comparar</button>
+                        </div>
+                    </section>
+                    <div id="comparisonResult"></div>
+                    <div id="emptyComparison" class="empty-state" hidden>
+                        <span class="empty-icon" aria-hidden="true">⇄</span>
+                        <strong>Salve pelo menos duas feiras</strong>
+                        <p>Depois você poderá acompanhar as mudanças entre elas.</p>
+                    </div>
+                </section>
+
+                <section id="securityHub" class="hub-panel" hidden>
+                    <div class="section-heading">
+                        <div>
+                            <span class="eyebrow">Proteja sua conta</span>
+                            <h2>Segurança</h2>
+                        </div>
+                    </div>
+                    <section class="panel-card">
+                        <h3>Aparência</h3>
+                        <p>Escolha como o Feira em Dia será exibido neste dispositivo.</p>
+                        <label for="themePreference">Tema
+                            <select id="themePreference">
+                                <option value="light">Claro</option>
+                                <option value="dark">Escuro</option>
+                                <option value="auto">Automático</option>
+                            </select>
+                        </label>
+                    </section>
+                    <section class="panel-card">
+                        <h3>Autenticação em duas etapas</h3>
+                        <p id="twoFactorStatus">Verificando status...</p>
+                        <button id="setupTotpButton" class="button button-secondary" type="button">Configurar aplicativo autenticador</button>
+                        <button id="enableEmail2faButton" class="button button-secondary" type="button">Usar e-mail como segundo fator</button>
+                        <button id="disable2faButton" class="button button-danger" type="button">Desativar 2FA</button>
+                        <div id="totpSetup" hidden>
+                            <img id="totpQr" alt="QR Code para configurar aplicativo autenticador" style="max-width:220px">
+                            <p>Segredo: <code id="totpSecret"></code></p>
+                            <label>Código TOTP
+                                <input id="totpVerifyCode" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}">
+                            </label>
+                            <button id="confirmTotpButton" class="button button-primary" type="button">Confirmar configuração</button>
+                        </div>
+                    </section>
+                    <section class="panel-card">
+                        <h3>Códigos de recuperação</h3>
+                        <p>Requer sua senha para gerar novos códigos.</p>
+                        <button id="generateRecoveryButton" class="button button-secondary" type="button">Gerar códigos</button>
+                        <pre id="recoveryCodes" hidden></pre>
+                    </section>
+                    <section class="panel-card">
+                        <h3>Sessões ativas</h3>
+                        <div id="sessionList"></div>
+                        <button id="revokeOthersButton" class="button button-danger" type="button">Encerrar todas as outras sessões</button>
+                    </section>
+                </section>
+            </section>
+        </main>
+
+        <div id="toast" class="toast" role="status" aria-live="polite"></div>
+        <footer class="site-footer">Feira em Dia <span>·</span> Sua compra, no seu ritmo.</footer>
+    </div>
+</body>
+</html>
