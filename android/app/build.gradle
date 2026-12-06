@@ -1,0 +1,63 @@
+plugins {
+    id "com.android.application"
+}
+
+def signingPropertiesFile = rootProject.file("signing.properties")
+def signingProperties = new Properties()
+if (signingPropertiesFile.exists()) {
+    signingProperties.load(new FileInputStream(signingPropertiesFile))
+}
+
+android {
+    namespace "br.com.feiraemdia.app"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "br.com.feiraemdia.app"
+        minSdk 23
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+        buildConfigField "String", "SITE_URL", "\"https://feira-em-dia.onrender.com/\""
+    }
+
+    signingConfigs {
+        release {
+            if (signingPropertiesFile.exists()) {
+                storeFile rootProject.file(signingProperties.getProperty("storeFile"))
+                storePassword signingProperties.getProperty("storePassword")
+                keyAlias signingProperties.getProperty("keyAlias")
+                keyPassword signingProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+}
+
+tasks.register("assertReleaseSigning") {
+    doLast {
+        if (!signingPropertiesFile.isFile()) {
+            throw new GradleException("Crie android/signing.properties e android/signing/feira-em-dia-release.jks antes de gerar o APK de release.")
+        }
+        if (!rootProject.file(signingProperties.getProperty("storeFile")).isFile()) {
+            throw new GradleException("O keystore configurado em android/signing.properties nao foi encontrado.")
+        }
+    }
+}
+
+tasks.register("copyReleaseApk", Copy) {
+    dependsOn("assembleRelease", "assertReleaseSigning")
+    from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
+    into(rootProject.file("../public/downloads"))
+    rename { "feira-em-dia.apk" }
+}

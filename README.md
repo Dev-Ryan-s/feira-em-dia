@@ -80,6 +80,17 @@ npm.cmd run dev
 
 Abra <http://localhost:3000>. O endpoint `/api/health` informa quando o servidor e o banco estao acessiveis.
 
+## APK Android
+
+O botao **Baixar APK** antes do login baixa o aplicativo Android independente. Ele abre o site `https://feira-em-dia.onrender.com` em uma WebView segura, portanto login, feiras, historico e comparacoes usam os mesmos dados do site e precisam de internet. No Android, permita a instalacao desta origem se solicitado e abra o APK baixado para instalar. APK nao pode ser instalado em iPhone/iPad.
+
+Para gerar e publicar outra versao:
+
+1. Instale o Android SDK e JDK 17 ou superior.
+2. Crie um keystore PKCS12 em `android/signing/feira-em-dia-release.p12` com `keytool -genkeypair -v -keystore android\signing\feira-em-dia-release.p12 -storetype PKCS12 -keyalg RSA -keysize 3072 -validity 10000 -alias feira-em-dia-release` e configure `android/signing.properties` com `storeFile=signing/feira-em-dia-release.p12`, `storePassword`, `keyAlias=feira-em-dia-release` e `keyPassword`.
+3. Execute `android\gradlew.bat -p android :app:copyReleaseApk` no Windows ou `./android/gradlew -p android :app:copyReleaseApk` no macOS/Linux.
+4. Publique a nova versao do site junto com `public/downloads/feira-em-dia.apk`. Preserve o keystore e as senhas para que futuras atualizacoes possam ser instaladas sobre a versao existente.
+
 ## Testes
 
 Os testes de integracao exercitam cadastro, login, autenticacao, isolamento de dados, salvamento, historico, comparacao, categorias e exclusao. Eles usam o banco apontado por `DATABASE_URL`; portanto, configure um banco de teste antes de executar:

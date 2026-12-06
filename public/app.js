@@ -318,6 +318,7 @@ function showAuth() {
     byId("authView").hidden = false;
     byId("appView").hidden = true;
     byId("accountBar").hidden = true;
+    byId("downloadApkButton").hidden = false;
     byId("confirmEmailForm").hidden = true;
     byId("twoFactorForm").hidden = true;
     byId("resetPasswordForm").hidden = true;
@@ -344,6 +345,7 @@ async function enterApplication(user) {
     byId("authView").hidden = true;
     byId("appView").hidden = false;
     byId("accountBar").hidden = false;
+    byId("downloadApkButton").hidden = true;
 
     const result = await api("/api/categories");
     categories = result.categories;
@@ -892,6 +894,12 @@ byId("sessionList").addEventListener("click", async event => {
     }
 });
 byId("logoutButton").addEventListener("click", logout);
+byId("downloadApkButton").addEventListener("click", event => {
+    if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+        event.preventDefault();
+        showToast("O APK do Feira em Dia pode ser instalado somente em celulares Android.", true);
+    }
+});
 byId("themeToggle").addEventListener("click", () => {
     const current = resolveTheme(document.documentElement.dataset.themePreference || "auto");
     applyTheme(current === "dark" ? "light" : "dark");
@@ -907,6 +915,13 @@ themeMedia.addEventListener("change", () => {
 document.querySelectorAll(".hub-tab").forEach(button =>
     button.addEventListener("click", () => switchHub(button.dataset.hub))
 );
+if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+        navigator.serviceWorker.register("/service-worker.js").catch(error => {
+            console.error("Não foi possível registrar o service worker:", error);
+        });
+    });
+}
 byId("productForm").addEventListener("submit", addProduct);
 byId("categoryForm").addEventListener("submit", createCategory);
 byId("categoryList").addEventListener("click", event => {
