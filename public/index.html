@@ -3,6 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" type="image/png" sizes="128x128" href="/favicon.png">
     <meta name="theme-color" content="#176b50">
     <meta name="description" content="Organize suas compras, acompanhe seu orçamento e compare suas feiras.">
     <title>Feira em Dia</title>
@@ -27,8 +28,7 @@
     <div class="page-shell">
         <header class="topbar">
             <a class="brand" href="/" aria-label="Feira em Dia - início">
-                <span class="brand-mark" aria-hidden="true">F</span>
-                <span>Feira em Dia</span>
+                <img class="brand-logo" src="/logo-feira-em-dia.png" alt="">
             </a>
             <button id="themeToggle" class="theme-toggle" type="button" aria-label="Alternar tema" title="Alternar tema">
                 <span class="theme-icon" aria-hidden="true">☀</span>
@@ -65,7 +65,10 @@
                         <label for="loginEmail">E-mail</label>
                         <input id="loginEmail" name="email" type="email" autocomplete="email" required maxlength="254">
                         <label for="loginPassword">Senha</label>
-                        <input id="loginPassword" name="password" type="password" autocomplete="current-password" required>
+                        <div class="password-input-wrap">
+                            <input id="loginPassword" name="password" type="password" autocomplete="current-password" required>
+                            <button class="password-toggle" type="button" data-password-toggle="loginPassword" aria-controls="loginPassword" aria-label="Mostrar senha" aria-pressed="false">Mostrar</button>
+                        </div>
                         <button class="button button-primary button-wide" type="submit">Entrar na minha conta</button>
                         <button id="forgotPasswordButton" class="button button-quiet button-wide" type="button">Esqueci minha senha</button>
                     </form>
@@ -78,9 +81,15 @@
                         <label for="registerEmail">E-mail</label>
                         <input id="registerEmail" name="email" type="email" autocomplete="email" required maxlength="254">
                         <label for="registerPassword">Senha <span class="field-hint">mínimo de 8 caracteres</span></label>
-                        <input id="registerPassword" name="password" type="password" autocomplete="new-password" minlength="8" required>
+                        <div class="password-input-wrap">
+                            <input id="registerPassword" name="password" type="password" autocomplete="new-password" minlength="8" required>
+                            <button class="password-toggle" type="button" data-password-toggle="registerPassword" aria-controls="registerPassword" aria-label="Mostrar senha" aria-pressed="false">Mostrar</button>
+                        </div>
                         <label for="registerPasswordConfirm">Confirme a senha</label>
-                        <input id="registerPasswordConfirm" name="passwordConfirm" type="password" autocomplete="new-password" minlength="8" required>
+                        <div class="password-input-wrap">
+                            <input id="registerPasswordConfirm" name="passwordConfirm" type="password" autocomplete="new-password" minlength="8" required>
+                            <button class="password-toggle" type="button" data-password-toggle="registerPasswordConfirm" aria-controls="registerPasswordConfirm" aria-label="Mostrar senha" aria-pressed="false">Mostrar</button>
+                        </div>
                         <button class="button button-primary button-wide" type="submit">Criar minha conta</button>
                     </form>
 
@@ -343,5 +352,6 @@
         <div id="toast" class="toast" role="status" aria-live="polite"></div>
         <footer class="site-footer">Feira em Dia <span>·</span> Sua compra, no seu ritmo.</footer>
     </div>
+    <script src="/password-toggle.js" defer></script>
 </body>
 </html>

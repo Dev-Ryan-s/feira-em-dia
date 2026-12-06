@@ -112,8 +112,10 @@ Confirme que `.env` nao aparece entre os arquivos preparados antes de enviar.
 3. Escolha um ambiente Node e configure:
    - **Build Command:** `npm install`
    - **Start Command:** `npm start`
-4. Em **Environment**, crie `DATABASE_URL` com a connection string do Neon, `JWT_SECRET` com um segredo aleatorio de pelo menos 32 caracteres e `NODE_ENV=production`. O Render fornece `PORT`.
+4. Em **Environment**, crie `DATABASE_URL` com a connection string do Neon, `JWT_SECRET` e `TOTP_ENCRYPTION_KEY` com segredos aleatorios de pelo menos 32 caracteres, e `NODE_ENV=production`. O Render fornece `PORT`.
 5. Publique o servico e abra a URL gerada. Verifique `/api/health`.
+
+O cadastro exige confirmacao por e-mail. Nao sao necessarias credenciais Resend para o servidor iniciar, mas sem um provedor de e-mail configurado o cadastro retorna indisponibilidade, em vez de criar uma conta que nao pode ser confirmada. A integracao existente suporta Resend: para usa-la em producao, configure `EMAIL_MODE=api`, `RESEND_API_KEY` e `EMAIL_FROM` com credenciais validas de um remetente verificado. Nao use `EMAIL_MODE=console` em producao; esse modo apenas simula o envio fora de producao. `APP_URL` e opcional; quando definido, deve apontar para a URL publica do servico e e usado nos links de redefinicao de senha.
 
 O deploy nao foi executado por este projeto; e necessario configurar suas contas e credenciais no GitHub, Neon e Render.
 

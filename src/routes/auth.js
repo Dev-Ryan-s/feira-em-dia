@@ -6,7 +6,7 @@ const { authenticator } = require("otplib");
 const { pool } = require("../db");
 const { authenticate, setSessionCookie, clearSessionCookie } = require("../auth");
 const { timingSafeHash, randomCode, randomToken, encryptSecret, decryptSecret, recoveryCode, strongPassword } = require("../security");
-const { sendEmail } = require("../mail");
+const { sendEmail, isEmailDeliveryAvailable } = require("../mail");
 
 const router = express.Router();
 const defaultCategories = ["Mercearia","Carnes bovinas","Ovos","Linguiça","Hortifruti","Café da manhã","Limpeza","Higiene"];
@@ -82,6 +82,9 @@ router.post("/register", async (req,res,next) => {
     if (!name || name.length > 100) return res.status(400).json({error:"Informe seu nome."});
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({error:"Informe um email valido."});
     if (!validPassword(password)) return res.status(400).json({error:"Senha invalida."});
+    if (!isEmailDeliveryAvailable()) {
+        return res.status(503).json({error:"Cadastro temporariamente indisponivel: envio de email nao configurado."});
+    }
     let client;
     try {
         client = await pool.connect();
@@ -105,16 +108,28 @@ router.post("/register", async (req,res,next) => {
         }
         const challenge = await createChallenge(client,user.id,"email_confirmation",10*60*1000,req);
         await client.query("COMMIT");
-        await sendEmail({
-            to:email,
-            subject:"Confirme seu e-mail - Feira em Dia",
-            text:`Seu codigo de confirmacao e ${challenge.code}. Ele expira em 10 minutos.`
-        }).catch(() => audit(pool,user.id,"email_delivery_failed",req));
-        await sendEmail({
-            to:email,
-            subject:"Bem-vindo ao Feira em Dia",
-            text:`Olá, ${name}. Sua conta foi criada. Confirme seu e-mail com o código enviado nesta etapa.`
-        }).catch(() => audit(pool,user.id,"welcome_email_failed",req));
+        try {
+            await sendEmail({
+                to:email,
+                subject:"Confirme seu e-mail - Feira em Dia",
+                text:`Seu codigo de confirmacao e ${challenge.code}. Ele expira em 10 minutos.`
+            });
+        } catch {
+            await client.query("UPDATE security_challenges SET invalidated_at=NOW() WHERE id=$1",[challenge.id]);
+            await audit(client,user.id,"email_delivery_failed",req);
+            return res.status(503).json({
+                error:"Conta criada, mas nao foi possivel enviar o codigo. Entre e solicite um novo codigo."
+            });
+        }
+        try {
+            await sendEmail({
+                to:email,
+                subject:"Bem-vindo ao Feira em Dia",
+                text:`Ola, ${name}. Sua conta foi criada. Confirme seu e-mail com o codigo enviado nesta etapa.`
+            });
+        } catch {
+            await audit(pool,user.id,"welcome_email_failed",req);
+        }
         return res.status(201).json({requiresEmailConfirmation:true,email,challengeId:challenge.id});
     } catch (error) {
         if (client) await client.query("ROLLBACK");
@@ -500,6 +515,9 @@ router.post("/confirm-email", async (req,res,next) => {
 
 router.post("/resend-confirmation", async (req,res,next) => {
     const email = emailValue(req.body.email);
+    if (!isEmailDeliveryAvailable()) {
+        return res.status(503).json({error:"Envio de email temporariamente indisponivel."});
+    }
     try {
         const found = await pool.query("SELECT id,email,email_confirmed_at FROM users WHERE email=$1",[email]);
         const user = found.rows[0];
@@ -516,11 +534,17 @@ router.post("/resend-confirmation", async (req,res,next) => {
                     await client.query("BEGIN");
                     const challenge = await createChallenge(client,user.id,"email_confirmation",10*60*1000,req);
                     await client.query("COMMIT");
-                    await sendEmail({
-                        to:user.email,
-                        subject:"Novo codigo de confirmacao - Feira em Dia",
-                        text:`Seu codigo e ${challenge.code}. Ele expira em 10 minutos.`
-                    }).catch(() => audit(pool,user.id,"email_delivery_failed",req));
+                    try {
+                        await sendEmail({
+                            to:user.email,
+                            subject:"Novo codigo de confirmacao - Feira em Dia",
+                            text:`Seu codigo e ${challenge.code}. Ele expira em 10 minutos.`
+                        });
+                    } catch {
+                        await client.query("UPDATE security_challenges SET invalidated_at=NOW() WHERE id=$1",[challenge.id]);
+                        await audit(client,user.id,"email_delivery_failed",req);
+                        return res.status(503).json({error:"Nao foi possivel enviar o codigo. Tente novamente mais tarde."});
+                    }
                 } finally { client.release(); }
             }
         }
