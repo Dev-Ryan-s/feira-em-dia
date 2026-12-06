@@ -25,6 +25,9 @@ test("botao de download do APK fica disponivel antes do login", () => {
     const html = fs.readFileSync(path.join(publicDirectory, "index.html"), "utf8");
     const app = fs.readFileSync(path.join(publicDirectory, "app.js"), "utf8");
     assert.ok(html.indexOf('id="downloadApkButton"') < html.indexOf('id="loginForm"'));
+    assert.ok(html.indexOf('id="downloadApkButton"') < html.indexOf('id="themeToggle"'));
+    assert.match(html, /class="topbar-actions"[\s\S]*id="downloadApkButton"[\s\S]*id="themeToggle"/);
+    assert.match(fs.readFileSync(path.join(publicDirectory, "style.css"), "utf8"), /\.topbar-actions[\s\S]*margin-left: auto/);
     assert.match(html, /href="\/downloads\/feira-em-dia\.apk"/);
     assert.match(html, /download="feira-em-dia\.apk"/);
     assert.ok(fs.existsSync(path.join(publicDirectory, "downloads", "feira-em-dia.apk")));

@@ -112,7 +112,7 @@ button { cursor: pointer; }
     height: 42px;
     display: grid;
     place-items: center;
-    margin-left: auto;
+    flex-shrink: 0;
     border: 1px solid var(--border);
     border-radius: 50%;
     background: var(--surface);
@@ -120,10 +120,16 @@ button { cursor: pointer; }
     box-shadow: var(--shadow-soft);
 }
 
+.topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-left: auto;
+}
+
 .install-app-button {
     display: inline-flex;
     align-items: center;
-    margin-left: auto;
     text-decoration: none;
 }
 
