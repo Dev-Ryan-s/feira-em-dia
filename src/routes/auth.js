@@ -1,11 +1,9 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const crypto = require("node:crypto");
-const qrcode = require("qrcode");
-const { authenticator } = require("otplib");
 const { pool } = require("../db");
 const { authenticate, setSessionCookie, clearSessionCookie } = require("../auth");
-const { timingSafeHash, randomCode, randomToken, encryptSecret, decryptSecret, recoveryCode, strongPassword } = require("../security");
+const { timingSafeHash, randomCode, randomToken, strongPassword } = require("../security");
 const { sendEmail, isEmailDeliveryAvailable } = require("../mail");
 
 const router = express.Router();
@@ -138,125 +136,6 @@ router.post("/register", async (req,res,next) => {
     } finally {
         if (client) client.release();
     }
-});
-
-router.post("/2fa/totp/setup", authenticate, async (req,res,next) => {
-    try {
-        const found = await pool.query("SELECT email FROM users WHERE id=$1",[req.user.id]);
-        if (!found.rows[0]) return res.status(404).json({error:"Conta nao encontrada."});
-        const secret = authenticator.generateSecret();
-        const uri = authenticator.keyuri(found.rows[0].email, "Feira em Dia", secret);
-        const qrCode = await qrcode.toDataURL(uri);
-        return res.json({secret,qrCode});
-    } catch (error) { return next(error); }
-});
-
-router.post("/2fa/totp/enable", authenticate, async (req,res,next) => {
-    const secret = typeof req.body.secret === "string" ? req.body.secret.trim() : "";
-    const code = String(req.body.code || "");
-    if (!secret || !/^\d{6}$/.test(code)) return res.status(400).json({error:"Informe o segredo e o codigo."});
-    try {
-        const verification = { valid: authenticator.check(code, secret) };
-        if (!verification.valid) return res.status(400).json({error:"Codigo TOTP invalido."});
-        await pool.query(
-            `UPDATE users SET totp_secret_encrypted=$2,totp_enabled=TRUE,two_factor_method='totp' WHERE id=$1`,
-            [req.user.id,encryptSecret(secret)]
-        );
-        await revokeSessions(pool,req.user.id);
-        await audit(pool,req.user.id,"totp_enabled",req);
-        clearSessionCookie(res);
-        return res.json({enabled:true,method:"totp"});
-    } catch (error) { return next(error); }
-});
-
-router.post("/2fa/email/enable", authenticate, async (req,res,next) => {
-    const password = typeof req.body.password === "string" ? req.body.password : "";
-    try {
-        const found = await pool.query("SELECT password_hash FROM users WHERE id=$1",[req.user.id]);
-        if (!found.rows[0] || !await bcrypt.compare(password,found.rows[0].password_hash)) {
-            return res.status(401).json({error:"Reautenticacao necessaria."});
-        }
-        if (!isEmailDeliveryAvailable()) {
-            return res.status(503).json({error:"Envio do codigo de verificacao por e-mail nao esta configurado."});
-        }
-        await pool.query("UPDATE users SET email_2fa_enabled=TRUE,two_factor_method='email' WHERE id=$1",[req.user.id]);
-        await revokeSessions(pool,req.user.id);
-        await audit(pool,req.user.id,"email_2fa_enabled",req);
-        clearSessionCookie(res);
-        return res.json({enabled:true,method:"email"});
-    } catch (error) { return next(error); }
-});
-
-router.post("/2fa/disable", authenticate, async (req,res,next) => {
-    const password = typeof req.body.password === "string" ? req.body.password : "";
-    try {
-        const found = await pool.query("SELECT password_hash FROM users WHERE id=$1",[req.user.id]);
-        if (!found.rows[0] || !await bcrypt.compare(password,found.rows[0].password_hash)) {
-            return res.status(401).json({error:"Reautenticacao necessaria."});
-        }
-        await pool.query(
-            `UPDATE users SET totp_enabled=FALSE,email_2fa_enabled=FALSE,
-             totp_secret_encrypted=NULL,two_factor_method=NULL WHERE id=$1`,
-            [req.user.id]
-        );
-        await revokeSessions(pool,req.user.id);
-        await audit(pool,req.user.id,"2fa_disabled",req);
-        clearSessionCookie(res);
-        return res.status(204).end();
-    } catch (error) { return next(error); }
-});
-
-router.post("/recovery-codes", authenticate, async (req,res,next) => {
-    const password = typeof req.body.password === "string" ? req.body.password : "";
-    let client;
-    try {
-        client = await pool.connect();
-        await client.query("BEGIN");
-        const found = await client.query("SELECT password_hash FROM users WHERE id=$1",[req.user.id]);
-        if (!found.rows[0] || !await bcrypt.compare(password,found.rows[0].password_hash)) {
-            await client.query("COMMIT");
-            return res.status(401).json({error:"Reautenticacao necessaria."});
-        }
-        await client.query("DELETE FROM recovery_codes WHERE user_id=$1",[req.user.id]);
-        const codes = [];
-        for (let i=0;i<10;i++) {
-            const code = recoveryCode();
-            codes.push(code);
-            await client.query(
-                "INSERT INTO recovery_codes (user_id,code_hash) VALUES ($1,$2)",
-                [req.user.id,timingSafeHash(code)]
-            );
-        }
-        await audit(client,req.user.id,"recovery_codes_regenerated",req);
-        await client.query("COMMIT");
-        return res.json({codes,oneTimeDisplay:true});
-    } catch (error) {
-        if (client) await client.query("ROLLBACK");
-        return next(error);
-    } finally { if (client) client.release(); }
-});
-
-router.post("/login/recovery", async (req,res,next) => {
-    const email = emailValue(req.body.email);
-    const password = typeof req.body.password === "string" ? req.body.password : "";
-    try {
-        const found = await pool.query(
-            "SELECT id,email_confirmed_at,password_hash,totp_enabled,email_2fa_enabled FROM users WHERE email=$1",
-            [email]
-        );
-        const user = found.rows[0];
-        if (!user || !user.email_confirmed_at || !await bcrypt.compare(password,user.password_hash)) {
-            return res.status(401).json({error:"Nao foi possivel iniciar a recuperacao."});
-        }
-        if (!user.totp_enabled && !user.email_2fa_enabled) return res.status(400).json({error:"2FA nao esta ativo."});
-        const id = crypto.randomUUID();
-        await pool.query(
-            "INSERT INTO login_challenges (id,user_id,method,expires_at) VALUES ($1,$2,'recovery',NOW()+INTERVAL '10 minutes')",
-            [id,user.id]
-        );
-        await audit(pool,user.id,"recovery_challenge_started",req);
-        return res.status(202).json({requiresRecoveryCode:true,challengeId:id});
-    } catch (error) { return next(error); }
 });
 
 router.post("/forgot-password", async (req,res,next) => {
@@ -424,8 +303,7 @@ router.post("/logout", authenticate, async (req,res,next) => {
 router.get("/me", authenticate, async (req,res,next) => {
     try {
         const found = await pool.query(
-            `SELECT id,name,email,email_confirmed_at,totp_enabled,email_2fa_enabled,two_factor_method
-             FROM users WHERE id=$1`,
+            "SELECT id,name,email,email_confirmed_at FROM users WHERE id=$1",
             [req.user.id]
         );
         if (!found.rows[0]) {
@@ -433,16 +311,6 @@ router.get("/me", authenticate, async (req,res,next) => {
             return res.status(401).json({error:"Conta nao encontrada."});
         }
         return res.json({user:found.rows[0]});
-    } catch (error) { return next(error); }
-});
-
-router.get("/2fa/status", authenticate, async (req,res,next) => {
-    try {
-        const found = await pool.query(
-            "SELECT totp_enabled,email_2fa_enabled,two_factor_method FROM users WHERE id=$1",
-            [req.user.id]
-        );
-        return res.json(found.rows[0] || {});
     } catch (error) { return next(error); }
 });
 
@@ -561,7 +429,7 @@ router.post("/login", async (req,res,next) => {
     if (!email || !password) return res.status(400).json({error:"Informe email e senha."});
     try {
         const found = await pool.query(
-            `SELECT id,name,email,password_hash,email_confirmed_at,totp_enabled,email_2fa_enabled,
+            `SELECT id,name,email,password_hash,email_confirmed_at,
                     security_failed_attempts,security_locked_until
              FROM users WHERE email=$1`,
             [email]
@@ -584,111 +452,9 @@ router.post("/login", async (req,res,next) => {
         }
         await pool.query("UPDATE users SET security_failed_attempts=0,security_locked_until=NULL WHERE id=$1",[user.id]);
         if (!user.email_confirmed_at) return res.status(403).json({error:"Confirme seu email antes de entrar."});
-        if (user.totp_enabled || user.email_2fa_enabled) {
-            const method = user.totp_enabled ? "totp" : "email";
-            if (method === "email" && !isEmailDeliveryAvailable()) {
-                await audit(pool,user.id,"login_2fa_email_unavailable",req);
-                return res.status(503).json({error:"Envio do codigo de verificacao por e-mail nao esta configurado."});
-            }
-            const id = crypto.randomUUID();
-            let emailChallenge = null;
-            const client = await pool.connect();
-            try {
-                await client.query("BEGIN");
-                await client.query(
-                    "INSERT INTO login_challenges (id,user_id,method,expires_at) VALUES ($1,$2,$3,NOW()+INTERVAL '10 minutes')",
-                    [id,user.id,method]
-                );
-                if (method === "email") {
-                    emailChallenge = await createChallenge(client,user.id,"login_2fa_email",5*60*1000,req);
-                }
-                await client.query("COMMIT");
-            } catch (error) {
-                await client.query("ROLLBACK");
-                throw error;
-            } finally {
-                client.release();
-            }
-            if (method === "email") {
-                try {
-                    await sendEmail({
-                        to:user.email,
-                        subject:"Codigo de acesso - Feira em Dia",
-                        text:`Seu codigo de segundo fator e ${emailChallenge.code}. Ele expira em 5 minutos.`
-                    });
-                } catch (error) {
-                    console.error("Falha ao enviar o codigo de 2FA por e-mail:", error.message);
-                    await pool.query("UPDATE login_challenges SET consumed_at=NOW() WHERE id=$1",[id]);
-                    await pool.query("UPDATE security_challenges SET invalidated_at=NOW() WHERE id=$1",[emailChallenge.id]);
-                    await audit(pool,user.id,"email_delivery_failed",req);
-                    return res.status(503).json({error:"Nao foi possivel enviar o codigo para seu e-mail. Tente novamente mais tarde."});
-                }
-            }
-            await audit(pool,user.id,"login_2fa_started",req);
-            return res.status(202).json({requiresTwoFactor:true,challengeId:id,method});
-        }
         await setSessionCookie(res,user.id,req);
         await audit(pool,user.id,"login_succeeded",req);
         return res.json({user:{id:user.id,name:user.name,email:user.email}});
     } catch (error) { return next(error); }
-});
-
-router.post("/2fa/verify", async (req,res,next) => {
-    const challengeId = String(req.body.challengeId || "");
-    const code = String(req.body.code || "");
-    let client;
-    try {
-        client = await pool.connect();
-        await client.query("BEGIN");
-        const found = await client.query(
-            `SELECT lc.*,u.name,u.email,u.totp_secret_encrypted,u.totp_enabled,u.email_2fa_enabled
-             FROM login_challenges lc JOIN users u ON u.id=lc.user_id
-             WHERE lc.id=$1 AND lc.consumed_at IS NULL`,
-            [challengeId]
-        );
-        const challenge = found.rows[0];
-        if (!challenge || new Date(challenge.expires_at).getTime() <= Date.now()) {
-            await client.query("COMMIT");
-            return res.status(401).json({error:"Desafio expirado. Entre novamente."});
-        }
-        let valid = false;
-        if (challenge.method === "totp" && challenge.totp_enabled) {
-            const secret = decryptSecret(challenge.totp_secret_encrypted);
-            const verification = { valid: authenticator.check(code, secret) };
-            if (verification.valid) {
-                const window = Math.floor(Date.now()/30000);
-                const used = await client.query(
-                    "INSERT INTO totp_used_windows (user_id,time_window) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-                    [challenge.user_id,window]
-                );
-                valid = used.rowCount === 1;
-            }
-        } else if (challenge.method === "email") {
-            valid = (await verifyChallenge(client,challenge.user_id,"login_2fa_email",code,req)).ok;
-        } else if (challenge.method === "recovery") {
-            const hash = timingSafeHash(code.trim().toUpperCase());
-            const recovery = await client.query(
-                "SELECT id FROM recovery_codes WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL",
-                [challenge.user_id,hash]
-            );
-            if (recovery.rows[0]) {
-                await client.query("UPDATE recovery_codes SET used_at=NOW() WHERE id=$1",[recovery.rows[0].id]);
-                valid = true;
-            }
-        }
-        if (!valid) {
-            await audit(client,challenge.user_id,"login_2fa_failed",req);
-            await client.query("COMMIT");
-            return res.status(401).json({error:"Segundo fator invalido."});
-        }
-        await client.query("UPDATE login_challenges SET consumed_at=NOW() WHERE id=$1",[challengeId]);
-        await audit(client,challenge.user_id,"login_2fa_succeeded",req);
-        await client.query("COMMIT");
-        await setSessionCookie(res,challenge.user_id,req);
-        return res.json({user:{id:challenge.user_id,name:challenge.name,email:challenge.email}});
-    } catch (error) {
-        if (client) await client.query("ROLLBACK");
-        return next(error);
-    } finally { if (client) client.release(); }
 });
 

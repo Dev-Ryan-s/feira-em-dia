@@ -1,22 +1,16 @@
 require("dotenv").config();
 
-if (!process.env.TOTP_ENCRYPTION_KEY) {
-    process.env.TOTP_ENCRYPTION_KEY = "test-only-totp-encryption-key-at-least-32-characters";
-}
 process.env.EMAIL_MODE = "console";
 process.env.NODE_ENV = "test";
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
-const { authenticator } = require("otplib");
 
 const configured = Boolean(
     process.env.DATABASE_URL &&
     process.env.JWT_SECRET &&
-    process.env.JWT_SECRET.length >= 32 &&
-    process.env.TOTP_ENCRYPTION_KEY &&
-    process.env.TOTP_ENCRYPTION_KEY.length >= 32
+    process.env.JWT_SECRET.length >= 32
 );
 
 test("API de feira, autenticacao, historico e isolamento entre contas", {
@@ -98,45 +92,64 @@ test("API de feira, autenticacao, historico e isolamento entre contas", {
     assert.ok(login.cookie.includes("feira_session="));
 
     const firstUserRecord = await pool.query("SELECT id FROM users WHERE email=$1", [firstUser.email]);
-    const loginChallengeCount = await pool.query(
-        "SELECT COUNT(*) FROM login_challenges WHERE user_id=$1",
-        [firstUserRecord.rows[0].id]
+    const legacyUserId = firstUserRecord.rows[0].id;
+    await pool.query(
+        `UPDATE users
+         SET totp_secret_encrypted='legacy-secret',totp_enabled=TRUE,
+             email_2fa_enabled=TRUE,two_factor_method='totp'
+         WHERE id=$1`,
+        [legacyUserId]
     );
-    const previousEmailConfig = Object.fromEntries(
-        ["EMAIL_MODE","RESEND_API_KEY","EMAIL_FROM"].map(name => [name,process.env[name]])
+    await pool.query(
+        "INSERT INTO login_challenges (id,user_id,method,expires_at) VALUES ($1,$2,'totp',NOW()+INTERVAL '10 minutes')",
+        [crypto.randomUUID(),legacyUserId]
     );
-    try {
-        process.env.EMAIL_MODE = "api";
-        delete process.env.RESEND_API_KEY;
-        delete process.env.EMAIL_FROM;
-        const unavailableEmail2faSetup = await request("/api/auth/2fa/email/enable", {
-            method: "POST",
-            cookie: firstUser.cookie,
-            body: JSON.stringify({ password: "Test-password-123" })
-        });
-        assert.equal(unavailableEmail2faSetup.response.status, 503);
-        await pool.query("UPDATE users SET email_2fa_enabled=TRUE WHERE id=$1", [firstUserRecord.rows[0].id]);
-        const unavailableEmail2fa = await request("/api/auth/login", {
-            method: "POST",
-            body: JSON.stringify({
-                email: firstUser.email,
-                password: "Test-password-123"
-            })
-        });
-        assert.equal(unavailableEmail2fa.response.status, 503);
-        assert.match(unavailableEmail2fa.body.error, /e-mail nao esta configurado/);
-        const challengeCountAfterLogin = await pool.query(
-            "SELECT COUNT(*) FROM login_challenges WHERE user_id=$1",
-            [firstUserRecord.rows[0].id]
-        );
-        assert.equal(challengeCountAfterLogin.rows[0].count, loginChallengeCount.rows[0].count);
-    } finally {
-        await pool.query("UPDATE users SET email_2fa_enabled=FALSE WHERE id=$1", [firstUserRecord.rows[0].id]);
-        for (const [name,value] of Object.entries(previousEmailConfig)) {
-            if (value === undefined) delete process.env[name];
-            else process.env[name] = value;
-        }
-    }
+    await pool.query(
+        `INSERT INTO security_challenges (id,user_id,purpose,code_hash,expires_at)
+         VALUES ($1,$2,'login_2fa_email',$3,NOW()+INTERVAL '10 minutes')`,
+        [crypto.randomUUID(),legacyUserId,crypto.randomBytes(32).toString("hex")]
+    );
+    await pool.query(
+        "INSERT INTO recovery_codes (user_id,code_hash) VALUES ($1,$2)",
+        [legacyUserId,crypto.randomBytes(32).toString("hex")]
+    );
+    await initializeDatabase();
+
+    const migratedUser = await pool.query(
+        `SELECT totp_secret_encrypted,totp_enabled,email_2fa_enabled,two_factor_method
+         FROM users WHERE id=$1`,
+        [legacyUserId]
+    );
+    assert.deepEqual(migratedUser.rows[0], {
+        totp_secret_encrypted: null,
+        totp_enabled: false,
+        email_2fa_enabled: false,
+        two_factor_method: null
+    });
+    const legacyChallenges = await pool.query(
+        `SELECT
+            (SELECT COUNT(*) FROM login_challenges WHERE user_id=$1 AND consumed_at IS NULL) AS login_count,
+            (SELECT COUNT(*) FROM security_challenges WHERE user_id=$1 AND purpose='login_2fa_email'
+             AND invalidated_at IS NULL) AS email_count,
+            (SELECT COUNT(*) FROM recovery_codes WHERE user_id=$1) AS recovery_count`,
+        [legacyUserId]
+    );
+    assert.deepEqual(legacyChallenges.rows[0], {
+        login_count: "0",
+        email_count: "0",
+        recovery_count: "0"
+    });
+    const legacyLogin = await request("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ email: firstUser.email, password: "Test-password-123" })
+    });
+    assert.equal(legacyLogin.response.status, 200);
+    assert.equal(legacyLogin.body.requiresTwoFactor, undefined);
+    const removedRoute = await request("/api/auth/2fa/verify", {
+        method: "POST",
+        body: JSON.stringify({ challengeId: crypto.randomUUID(), code: "123456" })
+    });
+    assert.equal(removedRoute.response.status, 404);
 
     const profile = await request("/api/auth/me", { cookie: login.cookie });
     assert.equal(profile.response.status, 200);
@@ -271,43 +284,6 @@ test("API de feira, autenticacao, historico e isolamento entre contas", {
     const revokedProfile = await request("/api/auth/me", { cookie: login.cookie });
     assert.equal(revokedProfile.response.status, 401);
 
-    const totpSetup = await request("/api/auth/2fa/totp/setup", {
-        method:"POST",
-        cookie:firstUser.cookie,
-        body:"{}"
-    });
-    assert.equal(totpSetup.response.status, 200);
-    const totpSecret = totpSetup.body.secret;
-    const totpCode = authenticator.generate(totpSecret);
-    const totpEnable = await request("/api/auth/2fa/totp/enable", {
-        method:"POST",
-        cookie:firstUser.cookie,
-        body:JSON.stringify({ secret:totpSecret, code:totpCode })
-    });
-    assert.equal(totpEnable.response.status, 200);
-
-    const totpLogin = await request("/api/auth/login", {
-        method:"POST",
-        body:JSON.stringify({ email:firstUser.email, password:"NovaSenha123!" })
-    });
-    assert.equal(totpLogin.response.status, 202);
-    assert.equal(totpLogin.body.requiresTwoFactor, true);
-    const totpVerify = await request("/api/auth/2fa/verify", {
-        method:"POST",
-        body:JSON.stringify({ challengeId:totpLogin.body.challengeId, code:authenticator.generate(totpSecret) })
-    });
-    assert.equal(totpVerify.response.status, 200);
-    firstUser.cookie = totpVerify.cookie;
-
-    const reusedTotpChallenge = await request("/api/auth/2fa/verify", {
-        method:"POST",
-        body:JSON.stringify({
-            challengeId:totpLogin.body.challengeId,
-            code:authenticator.generate(totpSecret)
-        })
-    });
-    assert.equal(reusedTotpChallenge.response.status, 401);
-
     const expiredToken = crypto.randomBytes(32).toString("base64url");
     await pool.query(
         `INSERT INTO password_reset_tokens
@@ -318,31 +294,41 @@ test("API de feira, autenticacao, historico e isolamento entre contas", {
     const expiredVerify = await request(`/api/auth/password-reset/verify/${expiredToken}`);
     assert.equal(expiredVerify.response.status, 400);
 
+    const olderClientId = crypto.randomUUID();
+    const olderPayload = {
+        clientId: olderClientId,
+        name: "Feira anterior",
+        budget: 50,
+        items: [{
+            name: "Arroz",
+            category: "Mercearia",
+            quantity: 2,
+            unit: "kg",
+            unitPrice: 5,
+            purchased: true
+        }, {
+            name: "Café",
+            category: "Mercearia",
+            quantity: 1,
+            unit: "pacote",
+            unitPrice: 8,
+            purchased: false
+        }]
+    };
     const older = await request("/api/fairs", {
         method: "POST",
         cookie: firstUser.cookie,
-        body: JSON.stringify({
-            name: "Feira anterior",
-            budget: 50,
-            items: [{
-                name: "Arroz",
-                category: "Mercearia",
-                quantity: 2,
-                unit: "kg",
-                unitPrice: 5,
-                purchased: true
-            }, {
-                name: "Café",
-                category: "Mercearia",
-                quantity: 1,
-                unit: "pacote",
-                unitPrice: 8,
-                purchased: false
-            }]
-        })
+        body: JSON.stringify(olderPayload)
     });
     assert.equal(older.response.status, 201);
     assert.equal(older.body.fair.total, 18);
+    const retriedOlder = await request("/api/fairs", {
+        method: "POST",
+        cookie: firstUser.cookie,
+        body: JSON.stringify(olderPayload)
+    });
+    assert.equal(retriedOlder.response.status, 200);
+    assert.equal(retriedOlder.body.fair.id, older.body.fair.id);
 
     const newer = await request("/api/fairs", {
         method: "POST",

@@ -18,6 +18,11 @@ function validateFair(body) {
     if (!validAmount(body.budget)) {
         return "O orcamento deve ser um numero maior ou igual a zero.";
     }
+    if (body.clientId !== undefined &&
+        (typeof body.clientId !== "string" ||
+         !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(body.clientId))) {
+        return "O identificador local da feira e invalido.";
+    }
     if (!Array.isArray(body.items) || body.items.length > 500) {
         return "A lista deve conter no maximo 500 produtos.";
     }
@@ -113,32 +118,48 @@ router.post("/", async (req, res, next) => {
     if (validationError) return res.status(400).json({ error: validationError });
 
     let client;
+    let created = true;
     try {
         client = await pool.connect();
         await client.query("BEGIN");
         const insertedFair = await client.query(
-            "INSERT INTO fairs (user_id, name, budget) VALUES ($1, $2, $3) RETURNING id, name, budget, created_at",
-            [req.user.id, req.body.name.trim(), req.body.budget]
+            `INSERT INTO fairs (user_id, client_id, name, budget)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (user_id, client_id) WHERE client_id IS NOT NULL DO NOTHING
+             RETURNING id, name, budget, created_at`,
+            [req.user.id, req.body.clientId || null, req.body.name.trim(), req.body.budget]
         );
-        const fair = insertedFair.rows[0];
-
-        for (const item of req.body.items) {
-            const name = item.name.trim().replace(/\s+/g, " ");
-            await client.query(
-                `INSERT INTO fair_items
-                    (fair_id, name, name_key, category, quantity, unit, unit_price, purchased)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-                [
-                    fair.id,
-                    name,
-                    normalizeText(name),
-                    item.category.trim(),
-                    item.quantity,
-                    item.unit.trim(),
-                    item.unitPrice,
-                    item.purchased
-                ]
+        let fair = insertedFair.rows[0];
+        if (!fair) {
+            created = false;
+            const existing = await client.query(
+                `SELECT id, name, budget, created_at
+                 FROM fairs WHERE user_id=$1 AND client_id=$2 FOR UPDATE`,
+                [req.user.id, req.body.clientId]
             );
+            fair = existing.rows[0];
+            if (!fair) throw new Error("Feira sincronizada nao encontrada.");
+        }
+
+        if (created) {
+            for (const item of req.body.items) {
+                const name = item.name.trim().replace(/\s+/g, " ");
+                await client.query(
+                    `INSERT INTO fair_items
+                        (fair_id, name, name_key, category, quantity, unit, unit_price, purchased)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+                    [
+                        fair.id,
+                        name,
+                        normalizeText(name),
+                        item.category.trim(),
+                        item.quantity,
+                        item.unit.trim(),
+                        item.unitPrice,
+                        item.purchased
+                    ]
+                );
+            }
         }
 
         await client.query("COMMIT");
@@ -146,7 +167,7 @@ router.post("/", async (req, res, next) => {
             "SELECT id, name, category, quantity, unit, unit_price, purchased FROM fair_items WHERE fair_id = $1 ORDER BY id",
             [fair.id]
         );
-        return res.status(201).json({ fair: mapFair(fair, items.rows) });
+        return res.status(created ? 201 : 200).json({ fair: mapFair(fair, items.rows) });
     } catch (error) {
         if (client) await client.query("ROLLBACK");
         return next(error);

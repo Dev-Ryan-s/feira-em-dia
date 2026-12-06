@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <link rel="icon" type="image/png" sizes="128x128" href="/favicon.png">
     <link rel="apple-touch-icon" href="/icon-192.png">
     <link rel="manifest" href="/manifest.webmanifest">
@@ -33,13 +33,15 @@
                 <img class="brand-logo" src="/logo-feira-em-dia.png" alt="">
             </a>
             <div class="topbar-actions">
-                <a id="downloadApkButton" class="button button-primary install-app-button" href="/downloads/feira-em-dia.apk" download="feira-em-dia.apk" aria-label="Baixar APK Android">Baixar APK</a>
+                <a id="downloadApkButton" class="button button-primary install-app-button" href="/downloads/feira-em-dia.apk" download="feira-em-dia.apk" aria-label="Baixar APK Android" hidden>Baixar APK</a>
                 <button id="themeToggle" class="theme-toggle" type="button" aria-label="Alternar tema" title="Alternar tema">
                     <span class="theme-icon" aria-hidden="true">☀</span>
                 </button>
             </div>
             <div id="accountBar" class="account-bar" hidden>
                 <span id="userGreeting"></span>
+                <span id="connectionStatus" class="connection-status" hidden></span>
+                <button id="syncAccountButton" class="button button-secondary" type="button" hidden>Sincronizar</button>
                 <button id="securityButton" class="button button-quiet" type="button">Segurança</button>
                 <button id="logoutButton" class="button button-quiet" type="button">Sair</button>
             </div>
@@ -108,16 +110,6 @@
                         <button id="resendConfirmationButton" class="button button-secondary button-wide" type="button">Reenviar código</button>
                     </form>
 
-                    <form id="twoFactorForm" class="auth-form" hidden>
-                        <h2>Verificação em duas etapas</h2>
-                        <p id="twoFactorMessage">Digite o código do seu segundo fator.</p>
-                        <input id="twoFactorChallenge" name="challengeId" type="hidden">
-                        <label for="twoFactorCode">Código</label>
-                        <input id="twoFactorCode" name="code" type="text" autocomplete="one-time-code" maxlength="30" required>
-                        <button class="button button-primary button-wide" type="submit">Validar e entrar</button>
-                        <button id="useRecoveryButton" class="button button-secondary button-wide" type="button">Usar código de recuperação</button>
-                    </form>
-
                     <form id="resetPasswordForm" class="auth-form" hidden>
                         <h2>Recuperar senha</h2>
                         <p>Informe o e-mail cadastrado para receber o link seguro de redefinição.</p>
@@ -125,6 +117,11 @@
                         <input id="resetEmail" name="email" type="email" required>
                         <button class="button button-primary button-wide" type="submit">Enviar instruções</button>
                     </form>
+
+                    <div id="offlineAccess" class="offline-access" hidden>
+                        <p>Sem internet? Organize sua feira e salve os dados neste aparelho. Você poderá conectar sua conta para sincronizar depois.</p>
+                        <button id="offlineAccessButton" class="button button-secondary button-wide" type="button">Continuar sem internet</button>
+                    </div>
                 </section>
             </section>
 
@@ -323,27 +320,6 @@
                                 <option value="auto">Automático</option>
                             </select>
                         </label>
-                    </section>
-                    <section class="panel-card">
-                        <h3>Autenticação em duas etapas</h3>
-                        <p id="twoFactorStatus">Verificando status...</p>
-                        <button id="setupTotpButton" class="button button-secondary" type="button">Configurar aplicativo autenticador</button>
-                        <button id="enableEmail2faButton" class="button button-secondary" type="button">Usar e-mail como segundo fator</button>
-                        <button id="disable2faButton" class="button button-danger" type="button">Desativar 2FA</button>
-                        <div id="totpSetup" hidden>
-                            <img id="totpQr" alt="QR Code para configurar aplicativo autenticador" style="max-width:220px">
-                            <p>Segredo: <code id="totpSecret"></code></p>
-                            <label>Código TOTP
-                                <input id="totpVerifyCode" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}">
-                            </label>
-                            <button id="confirmTotpButton" class="button button-primary" type="button">Confirmar configuração</button>
-                        </div>
-                    </section>
-                    <section class="panel-card">
-                        <h3>Códigos de recuperação</h3>
-                        <p>Requer sua senha para gerar novos códigos.</p>
-                        <button id="generateRecoveryButton" class="button button-secondary" type="button">Gerar códigos</button>
-                        <pre id="recoveryCodes" hidden></pre>
                     </section>
                     <section class="panel-card">
                         <h3>Sessões ativas</h3>

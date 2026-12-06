@@ -4,7 +4,6 @@ const { once } = require("node:events");
 
 process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:1/feira_test";
 process.env.JWT_SECRET = "test-jwt-secret-with-at-least-32-characters";
-process.env.TOTP_ENCRYPTION_KEY = "test-totp-key-with-at-least-32-characters";
 process.env.NODE_ENV = "production";
 process.env.EMAIL_MODE = "console";
 delete process.env.RESEND_API_KEY;

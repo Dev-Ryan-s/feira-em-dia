@@ -49,7 +49,6 @@ PORT=3000
 DATABASE_URL=postgresql://usuario:senha@localhost:5432/feira_em_dia
 JWT_SECRET=cole-aqui-um-segredo-aleatorio-com-pelo-menos-32-caracteres
 NODE_ENV=development
-TOTP_ENCRYPTION_KEY=cole-aqui-um-segredo-aleatorio-com-pelo-menos-32-caracteres
 RESEND_API_KEY=re_...
 EMAIL_FROM=Feira em Dia <conta@seudominio.com>
 APP_URL=http://localhost:3000
@@ -82,7 +81,9 @@ Abra <http://localhost:3000>. O endpoint `/api/health` informa quando o servidor
 
 ## APK Android
 
-O botao **Baixar APK** antes do login baixa o aplicativo Android independente. Ele abre o site `https://feira-em-dia.onrender.com` em uma WebView segura, portanto login, feiras, historico e comparacoes usam os mesmos dados do site e precisam de internet. No Android, permita a instalacao desta origem se solicitado e abra o APK baixado para instalar. APK nao pode ser instalado em iPhone/iPad.
+O botao **Baixar APK** antes do login baixa o aplicativo Android independente. A interface e incluida no APK, entao e possivel criar e salvar feiras, gerenciar categorias, consultar o historico e comparar precos sem internet. Na primeira abertura offline, toque em **Continuar sem internet**; o rascunho e os dados ficam salvos no aparelho. O rascunho atual permanece local ate a feira ser salva.
+
+Login, cadastro, confirmacao de e-mail e recuperacao de senha precisam de internet. Quando estiver conectado, entre na conta desejada para sincronizar feiras salvas e categorias; se a conexao cair durante o envio, o aplicativo pode repetir a sincronizacao sem duplicar feiras. Dados locais pendentes ficam associados a conta usada na sincronizacao. Limpar os dados do aplicativo ou desinstala-lo remove os dados que ainda nao foram sincronizados. No Android, permita a instalacao desta origem se solicitado e abra o APK baixado para instalar. APK nao pode ser instalado em iPhone/iPad.
 
 Para gerar e publicar outra versao:
 
@@ -123,10 +124,10 @@ Confirme que `.env` nao aparece entre os arquivos preparados antes de enviar.
 3. Escolha um ambiente Node e configure:
    - **Build Command:** `npm install`
    - **Start Command:** `npm start`
-4. Em **Environment**, crie `DATABASE_URL` com a connection string do Neon, `JWT_SECRET` e `TOTP_ENCRYPTION_KEY` com segredos aleatorios de pelo menos 32 caracteres, e `NODE_ENV=production`. O Render fornece `PORT`.
+4. Em **Environment**, crie `DATABASE_URL` com a connection string do Neon e `JWT_SECRET` com pelo menos 32 caracteres, e defina `NODE_ENV=production`. O Render fornece `PORT`.
 5. Publique o servico e abra a URL gerada. Verifique `/api/health`.
 
-O cadastro exige confirmacao por e-mail. Nao sao necessarias credenciais Resend para o servidor iniciar, mas sem um provedor de e-mail configurado o cadastro retorna indisponibilidade, em vez de criar uma conta que nao pode ser confirmada. A integracao existente suporta Resend: para usa-la em producao, configure `EMAIL_MODE=api`, `RESEND_API_KEY` e `EMAIL_FROM` com credenciais validas de um remetente verificado. Essas mesmas configuracoes habilitam o envio do codigo de 2FA por e-mail; sem elas, o site informa que nao foi possivel enviar o codigo, em vez de pedir ao usuario um codigo que nao chegou. Nao use `EMAIL_MODE=console` em producao; esse modo apenas simula o envio fora de producao. `APP_URL` e opcional; quando definido, deve apontar para a URL publica do servico e e usado nos links de redefinicao de senha.
+O cadastro exige confirmacao por e-mail. Nao sao necessarias credenciais Resend para o servidor iniciar, mas sem um provedor de e-mail configurado o cadastro retorna indisponibilidade, em vez de criar uma conta que nao pode ser confirmada. A integracao existente suporta Resend: para usa-la em producao, configure `EMAIL_MODE=api`, `RESEND_API_KEY` e `EMAIL_FROM` com credenciais validas de um remetente verificado. Nao use `EMAIL_MODE=console` em producao; esse modo apenas simula o envio fora de producao. `APP_URL` e opcional; quando definido, deve apontar para a URL publica do servico e e usado nos links de redefinicao de senha.
 
 O deploy nao foi executado por este projeto; e necessario configurar suas contas e credenciais no GitHub, Neon e Render.
 
@@ -138,6 +139,6 @@ O deploy nao foi executado por este projeto; e necessario configurar suas contas
 - O salvamento da feira e dos itens acontece em uma transacao PostgreSQL.
 - Cada feira salva e um registro historico independente. Criar uma nova lista nao apaga feiras anteriores.
 - Contas novas exigem confirmacao por codigo de seis digitos.
-- 2FA por TOTP ou e-mail fica opcional e o segredo TOTP e protegido com AES-256-GCM.
+- O login usa e-mail e senha, mantendo a confirmacao de e-mail e a recuperacao de senha.
 - Codigos e tokens sensiveis sao armazenados por hash ou criptografia; sessoes sao persistidas no PostgreSQL e podem ser revogadas.
 - A recuperacao de senha usa links aleatorios armazenados por hash, com validade de 15 minutos e revogacao das sessoes apos a redefinicao.

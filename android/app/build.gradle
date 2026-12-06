@@ -7,10 +7,18 @@ def signingProperties = new Properties()
 if (signingPropertiesFile.exists()) {
     signingProperties.load(new FileInputStream(signingPropertiesFile))
 }
+def webAssetsDirectory = rootProject.file("../public")
+def bundledWebAssetsDirectory = file("$buildDir/generated/feiraWebAssets")
 
 android {
     namespace "br.com.feiraemdia.app"
     compileSdk 36
+
+    sourceSets {
+        main {
+            assets.srcDir(bundledWebAssetsDirectory)
+        }
+    }
 
     defaultConfig {
         applicationId "br.com.feiraemdia.app"
@@ -42,6 +50,15 @@ android {
             minifyEnabled false
         }
     }
+}
+
+tasks.register("prepareBundledWebAssets", Copy) {
+    from(webAssetsDirectory)
+    into(bundledWebAssetsDirectory)
+    exclude("downloads/**")
+}
+tasks.named("preBuild").configure {
+    dependsOn("prepareBundledWebAssets")
 }
 
 tasks.register("assertReleaseSigning") {

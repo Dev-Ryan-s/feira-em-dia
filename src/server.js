@@ -7,10 +7,6 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
 if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL nao configurada. Defina-a no arquivo .env.");
 }
-if (!process.env.TOTP_ENCRYPTION_KEY || process.env.TOTP_ENCRYPTION_KEY.length < 32) {
-    throw new Error("TOTP_ENCRYPTION_KEY precisa conter pelo menos 32 caracteres.");
-}
-
 const express = require("express");
 const helmet = require("helmet");
 const cookieParser = require("cookie-parser");
@@ -65,7 +61,6 @@ app.use("/api/auth/register", authLimiter);
 app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/confirm-email", authLimiter);
 app.use("/api/auth/resend-confirmation", authLimiter);
-app.use("/api/auth/2fa/verify", authLimiter);
 app.use("/api/auth/forgot-password", authLimiter);
 app.use("/api/auth/reset-password", authLimiter);
 app.use("/api/auth", authRoutes);

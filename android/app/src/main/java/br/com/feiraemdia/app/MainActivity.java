@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.WindowManager;
+import android.webkit.WebResourceResponse;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.SslErrorHandler;
@@ -23,6 +24,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.net.http.SslError;
 import android.widget.Toast;
+import java.util.Collections;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_STORAGE_PERMISSION = 1;
@@ -55,6 +57,11 @@ public final class MainActivity extends Activity {
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return serveBundledAsset(request.getUrl());
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (isSiteUrl(uri)) return false;
@@ -71,6 +78,43 @@ public final class MainActivity extends Activity {
         webView.setDownloadListener(createDownloadListener());
         setContentView(webView);
         webView.loadUrl(BuildConfig.SITE_URL);
+    }
+
+    private WebResourceResponse serveBundledAsset(Uri uri) {
+        if (!isSiteUrl(uri)) return null;
+
+        String path = uri.getPath();
+        if (path == null || path.equals("/api") || path.startsWith("/api/")) return null;
+
+        String assetPath = path.equals("/") ? "index.html" : path.substring(1);
+        try {
+            String mimeType = getMimeType(assetPath);
+            String encoding = mimeType.startsWith("text/") ||
+                mimeType.equals("application/javascript") ||
+                mimeType.equals("application/manifest+json") ? "UTF-8" : null;
+            return new WebResourceResponse(mimeType, encoding, getAssets().open(assetPath));
+        } catch (java.io.IOException error) {
+            return new WebResourceResponse(
+                "text/plain",
+                "UTF-8",
+                404,
+                "Not Found",
+                Collections.emptyMap(),
+                new java.io.ByteArrayInputStream("Asset not found".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            );
+        }
+    }
+
+    private String getMimeType(String path) {
+        if (path.endsWith(".html")) return "text/html";
+        if (path.endsWith(".css")) return "text/css";
+        if (path.endsWith(".js")) return "application/javascript";
+        if (path.endsWith(".webmanifest")) return "application/manifest+json";
+        if (path.endsWith(".json")) return "application/json";
+        if (path.endsWith(".png")) return "image/png";
+        if (path.endsWith(".svg")) return "image/svg+xml";
+        if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
+        return "application/octet-stream";
     }
 
     private DownloadListener createDownloadListener() {

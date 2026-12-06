@@ -37,12 +37,19 @@ const initialProducts = [
 ];
 
 const byId = id => document.getElementById(id);
+const isAndroidWebView = /Android/i.test(navigator.userAgent) && /;\s*wv\)/i.test(navigator.userAgent);
+const offlineCategoryNames = [
+    "Mercearia", "Carnes bovinas", "Ovos", "Linguiça",
+    "Hortifruti", "Café da manhã", "Limpeza", "Higiene"
+];
 let categories = [];
 let history = [];
 let draft = null;
 let draftSaved = false;
 let toastTimer;
 let localProductId = 0;
+let mobileStore = null;
+let offlineMode = false;
 
 function escapeHtml(value) {
     return String(value)
@@ -90,7 +97,188 @@ class ApiError extends Error {
     }
 }
 
-async function api(url, options = {}) {
+function createMobileStore() {
+    return {
+        version: 1,
+        activeUser: null,
+        userMode: null,
+        sessionActive: false,
+        cloudUserId: null,
+        pendingLogout: false,
+        syncRequired: false,
+        cacheComplete: false,
+        draftHasChanges: false,
+        draftOwnerId: null,
+        categories: offlineCategoryNames.map((name, index) => ({
+            id: `offline-category-${index + 1}`,
+            name
+        })),
+        fairs: [],
+        draft: null,
+        pendingCategoryDeletes: [],
+        pendingFairDeletes: []
+    };
+}
+
+function loadMobileStore() {
+    const stored = localStorage.getItem("feira-mobile-data-v1");
+    if (!stored) return createMobileStore();
+
+    let parsed;
+    try {
+        parsed = JSON.parse(stored);
+    } catch (error) {
+        console.error("Os dados locais do aplicativo estao corrompidos.", error);
+        throw new Error("Não foi possível ler os dados salvos neste aparelho.");
+    }
+    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.categories) ||
+        !Array.isArray(parsed.fairs) || !Array.isArray(parsed.pendingCategoryDeletes) ||
+        !Array.isArray(parsed.pendingFairDeletes)) {
+        throw new Error("Os dados locais do aplicativo têm um formato não reconhecido.");
+    }
+    parsed.draftHasChanges = Boolean(parsed.draftHasChanges);
+    parsed.draftOwnerId = parsed.draftOwnerId || null;
+    return parsed;
+}
+
+function persistMobileStore() {
+    if (!isAndroidWebView || !mobileStore) return;
+    try {
+        localStorage.setItem("feira-mobile-data-v1", JSON.stringify(mobileStore));
+    } catch (error) {
+        console.error("Falha ao salvar os dados locais do aplicativo.", error);
+        throw new Error("Não foi possível salvar os dados neste aparelho. Libere espaço e tente novamente.");
+    }
+}
+
+function newClientId() {
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    if (typeof crypto.getRandomValues !== "function") {
+        throw new Error("Este aparelho não oferece geração segura de identificadores.");
+    }
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map(value => value.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function normalizeLocalName(value) {
+    return String(value).normalize("NFKD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .trim()
+        .replace(/\s+/g, " ")
+        .toLocaleLowerCase("pt-BR");
+}
+
+function normalizeStoredFair(fair, existing = null) {
+    const items = Array.isArray(fair.items)
+        ? fair.items.map(item => ({
+            ...item,
+            quantity: Number(item.quantity),
+            unitPrice: Number(item.unitPrice ?? item.unit_price),
+            totalPrice: Number(item.totalPrice ?? Number(item.quantity) * Number(item.unitPrice ?? item.unit_price)),
+            purchased: Boolean(item.purchased)
+        }))
+        : existing?.items || [];
+    const total = items.length
+        ? items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0)
+        : Number(fair.total ?? existing?.total ?? 0);
+    const purchasedTotal = items.length
+        ? items.filter(item => item.purchased).reduce((sum, item) => sum + item.quantity * item.unitPrice, 0)
+        : Number(fair.purchasedTotal ?? existing?.purchasedTotal ?? 0);
+    return {
+        ...existing,
+        ...fair,
+        budget: Number(fair.budget ?? existing?.budget ?? 0),
+        createdAt: fair.createdAt || existing?.createdAt || new Date().toISOString(),
+        total,
+        purchasedTotal,
+        productCount: items.length || Number(fair.productCount ?? existing?.productCount ?? 0),
+        purchasedCount: items.length
+            ? items.filter(item => item.purchased).length
+            : Number(fair.purchasedCount ?? existing?.purchasedCount ?? 0),
+        items,
+        clientId: fair.clientId || existing?.clientId || null
+    };
+}
+
+function upsertMobileFair(fair) {
+    const existingIndex = mobileStore.fairs.findIndex(item =>
+        String(item.id) === String(fair.id) ||
+        (fair.clientId && item.clientId === fair.clientId)
+    );
+    const existing = existingIndex >= 0 ? mobileStore.fairs[existingIndex] : null;
+    const saved = normalizeStoredFair(fair, existing);
+    if (existingIndex >= 0) mobileStore.fairs.splice(existingIndex, 1, saved);
+    else mobileStore.fairs.push(saved);
+    return saved;
+}
+
+function hasPendingLocalData() {
+    return Boolean(mobileStore && (
+        mobileStore.syncRequired ||
+        mobileStore.draftHasChanges ||
+        mobileStore.categories.some(category => String(category.id).startsWith("offline-category-")) ||
+        mobileStore.fairs.some(fair => String(fair.id).startsWith("offline-fair-"))
+    ));
+}
+
+function cacheRemoteResponse(url, options, result) {
+    if (!isAndroidWebView || !mobileStore) return;
+    const path = new URL(url, location.origin).pathname;
+    const method = (options.method || "GET").toUpperCase();
+
+    if ((path === "/api/auth/me" || path === "/api/auth/login") && result?.user) {
+        mobileStore.pendingLogout = false;
+        mobileStore.activeUser = result.user;
+        mobileStore.userMode = "cloud";
+        const accountId = String(result.user.id);
+        if (!mobileStore.cloudUserId || mobileStore.cloudUserId === accountId || !hasPendingLocalData()) {
+            mobileStore.cloudUserId = accountId;
+        }
+        mobileStore.sessionActive = true;
+    } else if (path === "/api/auth/logout" && method === "POST") {
+        mobileStore.pendingLogout = false;
+        mobileStore.activeUser = null;
+        mobileStore.sessionActive = false;
+        mobileStore.userMode = null;
+    } else if (path === "/api/categories" && method === "GET" && Array.isArray(result?.categories)) {
+        const localCategories = mobileStore.categories.filter(category =>
+            String(category.id).startsWith("offline-category-") &&
+            !result.categories.some(remote => normalizeLocalName(remote.name) === normalizeLocalName(category.name))
+        );
+        mobileStore.categories = [...result.categories, ...localCategories];
+    } else if (path === "/api/categories" && method === "POST" && result?.category) {
+        const index = mobileStore.categories.findIndex(category =>
+            normalizeLocalName(category.name) === normalizeLocalName(result.category.name)
+        );
+        if (index >= 0) mobileStore.categories.splice(index, 1, result.category);
+        else mobileStore.categories.push(result.category);
+    } else if (/^\/api\/categories\/[^/]+$/.test(path) && method === "DELETE") {
+        const id = decodeURIComponent(path.split("/").pop());
+        mobileStore.categories = mobileStore.categories.filter(category => String(category.id) !== id);
+    } else if (path === "/api/fairs" && method === "GET" && Array.isArray(result?.fairs)) {
+        const localFairs = mobileStore.fairs.filter(fair => String(fair.id).startsWith("offline-fair-"));
+        mobileStore.fairs = result.fairs.map(fair => upsertMobileFair(fair));
+        for (const localFair of localFairs) {
+            if (!mobileStore.fairs.some(fair => fair.clientId === localFair.clientId)) {
+                mobileStore.fairs.push(localFair);
+            }
+        }
+    } else if (path === "/api/fairs" && method === "POST" && result?.fair) {
+        const body = options.body ? JSON.parse(options.body) : {};
+        upsertMobileFair({ ...result.fair, clientId: body.clientId || null });
+    } else if (/^\/api\/fairs\/[^/]+$/.test(path) && method === "GET" && result?.fair) {
+        upsertMobileFair(result.fair);
+    } else if (/^\/api\/fairs\/[^/]+$/.test(path) && method === "DELETE") {
+        const id = decodeURIComponent(path.split("/").pop());
+        mobileStore.fairs = mobileStore.fairs.filter(fair => String(fair.id) !== id);
+    }
+    persistMobileStore();
+}
+
+async function remoteApi(url, options = {}) {
     const request = { ...options, credentials: "same-origin" };
     if (request.body !== undefined) {
         request.headers = { ...request.headers, "Content-Type": "application/json" };
@@ -99,6 +287,7 @@ async function api(url, options = {}) {
     const response = await fetch(url, request);
     if (response.status === 204) {
         if (!response.ok) throw new ApiError("Não foi possível concluir a solicitação.", response.status);
+        cacheRemoteResponse(url, request, null);
         return null;
     }
 
@@ -107,7 +296,483 @@ async function api(url, options = {}) {
     if (!response.ok) {
         throw new ApiError(result?.error || "O servidor não conseguiu concluir a solicitação.", response.status);
     }
+    cacheRemoteResponse(url, request, result);
     return result;
+}
+
+async function api(url, options = {}) {
+    const requiresNetwork = /^\/api\/auth\/(login|register|confirm-email|resend-confirmation|forgot-password|reset-password)/.test(url);
+    if (isAndroidWebView && offlineMode && !requiresNetwork) {
+        return localApi(url, options);
+    }
+
+    try {
+        const result = await remoteApi(url, options);
+        if (isAndroidWebView && requiresNetwork) {
+            offlineMode = false;
+            updateConnectionUI();
+        }
+        return result;
+    } catch (error) {
+        if (!isAndroidWebView || !(error instanceof TypeError)) throw error;
+        offlineMode = true;
+        updateConnectionUI();
+        return localApi(url, options);
+    }
+}
+
+function markMobileDataChanged() {
+    if (!isAndroidWebView || !mobileStore) return;
+    mobileStore.syncRequired = true;
+    persistMobileStore();
+}
+
+function localFairSummary(fair) {
+    const saved = normalizeStoredFair(fair);
+    return {
+        id: saved.id,
+        name: saved.name,
+        budget: saved.budget,
+        createdAt: saved.createdAt,
+        total: saved.total,
+        purchasedTotal: saved.purchasedTotal,
+        productCount: saved.productCount,
+        purchasedCount: saved.purchasedCount
+    };
+}
+
+function compareLocalItems(olderItems, newerItems) {
+    const groupItems = items => {
+        const groups = new Map();
+        for (const item of items) {
+            const key = normalizeLocalName(item.name);
+            const group = groups.get(key) || [];
+            group.push(item);
+            groups.set(key, group);
+        }
+        return groups;
+    };
+    const olderGroups = groupItems(olderItems);
+    const newerGroups = groupItems(newerItems);
+    const keys = new Set([...olderGroups.keys(), ...newerGroups.keys()]);
+    const products = [];
+
+    for (const key of keys) {
+        const before = olderGroups.get(key) || [];
+        const after = newerGroups.get(key) || [];
+        for (let index = 0; index < Math.max(before.length, after.length); index += 1) {
+            const previous = before[index];
+            const current = after[index];
+            const previousPrice = previous ? Number(previous.unitPrice) : null;
+            const currentPrice = current ? Number(current.unitPrice) : null;
+            const sameUnit = previous && current &&
+                normalizeLocalName(previous.unit) === normalizeLocalName(current.unit);
+            const priceDifference = sameUnit ? currentPrice - previousPrice : null;
+            products.push({
+                name: current?.name || previous.name,
+                previous: previous ? {
+                    unitPrice: previousPrice,
+                    quantity: Number(previous.quantity),
+                    unit: previous.unit,
+                    category: previous.category
+                } : null,
+                current: current ? {
+                    unitPrice: currentPrice,
+                    quantity: Number(current.quantity),
+                    unit: current.unit,
+                    category: current.category
+                } : null,
+                priceDifference,
+                percentageChange: sameUnit && previousPrice !== 0 ? priceDifference / previousPrice * 100 : null,
+                quantityDifference: sameUnit ? Number(current.quantity) - Number(previous.quantity) : null,
+                status: !previous ? "new"
+                    : !current ? "removed"
+                        : !sameUnit ? "unit-changed"
+                            : priceDifference > 0 ? "more-expensive"
+                                : priceDifference < 0 ? "cheaper" : "unchanged"
+            });
+        }
+    }
+    return products;
+}
+
+function validateLocalFair(body) {
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 120) {
+        return "O nome da feira é obrigatório (até 120 caracteres).";
+    }
+    if (typeof body.budget !== "number" || !Number.isFinite(body.budget) || body.budget < 0) {
+        return "O orçamento deve ser um número maior ou igual a zero.";
+    }
+    if (!Array.isArray(body.items) || body.items.length > 500) {
+        return "A lista deve conter no máximo 500 produtos.";
+    }
+    for (const [index, item] of body.items.entries()) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+            return `O produto ${index + 1} é inválido.`;
+        }
+        if (typeof item.name !== "string" || !item.name.trim() || item.name.trim().length > 120) {
+            return `Informe um nome válido para o produto ${index + 1}.`;
+        }
+        if (typeof item.category !== "string" || !item.category.trim() || item.category.trim().length > 80) {
+            return `Informe uma categoria válida para o produto ${index + 1}.`;
+        }
+        if (typeof item.quantity !== "number" || !Number.isFinite(item.quantity) || item.quantity < 0) {
+            return `A quantidade do produto ${index + 1} é inválida.`;
+        }
+        if (typeof item.unit !== "string" || !item.unit.trim() || item.unit.trim().length > 24) {
+            return `Informe uma unidade válida para o produto ${index + 1}.`;
+        }
+        if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice) || item.unitPrice < 0) {
+            return `O preço unitário do produto ${index + 1} é inválido.`;
+        }
+        if (typeof item.purchased !== "boolean") {
+            return `O estado de compra do produto ${index + 1} é inválido.`;
+        }
+    }
+    return null;
+}
+
+async function localApi(url, options = {}) {
+    if (!mobileStore) throw new ApiError("O armazenamento local do aplicativo não foi carregado.", 503);
+    const parsedUrl = new URL(url, location.origin);
+    const path = parsedUrl.pathname;
+    const method = (options.method || "GET").toUpperCase();
+    let body = {};
+    if (options.body) {
+        try {
+            body = JSON.parse(options.body);
+        } catch {
+            throw new ApiError("A solicitação local está malformada.", 400);
+        }
+    }
+
+    if (path === "/api/auth/me" && method === "GET") {
+        if (mobileStore.sessionActive && mobileStore.activeUser) return { user: mobileStore.activeUser };
+        throw new ApiError("Entre na sua conta ou continue no modo offline.", 401);
+    }
+    if (path === "/api/auth/logout" && method === "POST") {
+        mobileStore.pendingLogout = mobileStore.userMode === "cloud";
+        mobileStore.activeUser = null;
+        mobileStore.sessionActive = false;
+        mobileStore.userMode = null;
+        persistMobileStore();
+        return null;
+    }
+    if (path === "/api/auth/sessions" && method === "GET") return { sessions: [] };
+    if (path === "/api/auth/sessions/revoke-others" && method === "POST") return { revoked: true };
+    if (/^\/api\/auth\/sessions\/[^/]+$/.test(path) && method === "DELETE") return null;
+
+    if (path === "/api/categories" && method === "GET") {
+        return { categories: mobileStore.categories.slice().sort((left, right) => left.name.localeCompare(right.name, "pt-BR")) };
+    }
+    if (path === "/api/categories" && method === "POST") {
+        const name = typeof body.name === "string" ? body.name.trim() : "";
+        if (!name || name.length > 80) throw new ApiError("Informe uma categoria com até 80 caracteres.", 400);
+        if (mobileStore.categories.some(category => normalizeLocalName(category.name) === normalizeLocalName(name))) {
+            throw new ApiError("Esta categoria já existe.", 409);
+        }
+        mobileStore.pendingCategoryDeletes = mobileStore.pendingCategoryDeletes.filter(id =>
+            id !== `name:${normalizeLocalName(name)}`
+        );
+        const category = { id: `offline-category-${newClientId()}`, name };
+        mobileStore.categories.push(category);
+        mobileStore.categories.sort((left, right) => left.name.localeCompare(right.name, "pt-BR"));
+        markMobileDataChanged();
+        return { category };
+    }
+    if (/^\/api\/categories\/[^/]+$/.test(path) && method === "DELETE") {
+        const id = decodeURIComponent(path.split("/").pop());
+        const category = mobileStore.categories.find(item => String(item.id) === id);
+        if (!category) throw new ApiError("Categoria não encontrada.", 404);
+        if (!String(category.id).startsWith("offline-category-")) {
+            mobileStore.pendingCategoryDeletes.push(String(category.id));
+        } else if (/^offline-category-\d+$/.test(String(category.id))) {
+            mobileStore.pendingCategoryDeletes.push(`name:${normalizeLocalName(category.name)}`);
+        }
+        mobileStore.categories = mobileStore.categories.filter(item => String(item.id) !== id);
+        markMobileDataChanged();
+        return null;
+    }
+
+    if (path === "/api/fairs" && method === "GET") {
+        return { fairs: mobileStore.fairs.slice().sort((left, right) =>
+            new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()
+        ).map(localFairSummary) };
+    }
+    if (path === "/api/fairs" && method === "POST") {
+        const validationError = validateLocalFair(body);
+        if (validationError) throw new ApiError(validationError, 400);
+        if (typeof body.clientId !== "string" ||
+            !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(body.clientId)) {
+            throw new ApiError("O identificador local da feira é inválido.", 400);
+        }
+        const duplicate = mobileStore.fairs.find(fair => fair.clientId === body.clientId);
+        if (duplicate) return { fair: duplicate };
+        const now = new Date().toISOString();
+        const fair = normalizeStoredFair({
+            id: `offline-fair-${body.clientId}`,
+            clientId: body.clientId,
+            name: body.name.trim(),
+            budget: body.budget,
+            createdAt: now,
+            items: body.items.map(item => ({
+                ...item,
+                name: item.name.trim().replace(/\s+/g, " "),
+                category: item.category.trim(),
+                unit: item.unit.trim()
+            }))
+        });
+        mobileStore.fairs.push(fair);
+        markMobileDataChanged();
+        return { fair };
+    }
+    if (/^\/api\/fairs\/[^/]+$/.test(path) && method === "GET") {
+        const id = decodeURIComponent(path.split("/").pop());
+        const fair = mobileStore.fairs.find(item => String(item.id) === id);
+        if (!fair) throw new ApiError("Feira não encontrada neste aparelho.", 404);
+        return { fair };
+    }
+    if (/^\/api\/fairs\/[^/]+$/.test(path) && method === "DELETE") {
+        const id = decodeURIComponent(path.split("/").pop());
+        const fair = mobileStore.fairs.find(item => String(item.id) === id);
+        if (!fair) throw new ApiError("Feira não encontrada neste aparelho.", 404);
+        if (!String(fair.id).startsWith("offline-fair-")) {
+            mobileStore.pendingFairDeletes.push(String(fair.id));
+        }
+        mobileStore.fairs = mobileStore.fairs.filter(item => String(item.id) !== id);
+        markMobileDataChanged();
+        return null;
+    }
+    const comparisonMatch = path.match(/^\/api\/compare\/([^/]+)\/([^/]+)$/);
+    if (comparisonMatch && method === "GET") {
+        const older = mobileStore.fairs.find(item => String(item.id) === decodeURIComponent(comparisonMatch[1]));
+        const newer = mobileStore.fairs.find(item => String(item.id) === decodeURIComponent(comparisonMatch[2]));
+        if (!older || !newer || older.id === newer.id) {
+            throw new ApiError("Selecione duas feiras diferentes que estejam salvas neste aparelho.", 404);
+        }
+        const olderTotal = localFairSummary(older).total;
+        const newerTotal = localFairSummary(newer).total;
+        const totalDifference = newerTotal - olderTotal;
+        return {
+            older: { id: older.id, name: older.name, createdAt: older.createdAt, total: olderTotal },
+            newer: { id: newer.id, name: newer.name, createdAt: newer.createdAt, total: newerTotal },
+            totalDifference,
+            totalPercentageChange: olderTotal ? totalDifference / olderTotal * 100 : null,
+            products: compareLocalItems(older.items, newer.items)
+        };
+    }
+    throw new ApiError("Esta função precisa de internet ou de uma conta conectada.", 503);
+}
+
+function updateConnectionUI() {
+    if (!isAndroidWebView || !byId("connectionStatus")) return;
+    const status = byId("connectionStatus");
+    const syncButton = byId("syncAccountButton");
+    const localOnly = offlineMode && mobileStore?.userMode === "local";
+    status.hidden = !offlineMode;
+    status.textContent = localOnly
+        ? "Offline · somente neste aparelho"
+        : mobileStore?.syncRequired
+            ? "Offline · sincronização pendente"
+            : "Offline · dados salvos neste aparelho";
+    syncButton.hidden = !offlineMode;
+    syncButton.textContent = mobileStore?.userMode === "cloud" ? "Sincronizar" : "Conectar conta";
+    byId("securityButton").hidden = offlineMode;
+}
+
+async function syncOfflineDataToAccount(user) {
+    if (!isAndroidWebView || !mobileStore || !user?.id) return;
+    const accountId = String(user.id);
+    const draftOwnerId = mobileStore.draftOwnerId;
+    if (mobileStore.draftHasChanges && draftOwnerId &&
+        draftOwnerId !== "offline-local" && draftOwnerId !== accountId) {
+        throw new ApiError("O rascunho offline pertence a outra conta. Entre nessa conta antes de sincronizar.", 409);
+    }
+    if (mobileStore.cloudUserId && mobileStore.cloudUserId !== accountId) {
+        if (hasPendingLocalData()) {
+            throw new ApiError("Há dados offline associados à conta anterior. Entre nessa conta para sincronizá-los antes de trocar.", 409);
+        }
+        mobileStore = createMobileStore();
+    }
+
+    offlineMode = false;
+    try {
+        let remoteCategories = (await remoteApi("/api/categories")).categories;
+        for (const category of mobileStore.categories) {
+            if (!String(category.id).startsWith("offline-category-")) continue;
+            let existing = remoteCategories.find(remote =>
+                normalizeLocalName(remote.name) === normalizeLocalName(category.name)
+            );
+            if (!existing) {
+                try {
+                    const created = await remoteApi("/api/categories", {
+                        method: "POST",
+                        body: JSON.stringify({ name: category.name })
+                    });
+                    existing = created.category;
+                    remoteCategories.push(existing);
+                } catch (error) {
+                    if (!(error instanceof ApiError) || error.status !== 409) throw error;
+                    remoteCategories = (await remoteApi("/api/categories")).categories;
+                    existing = remoteCategories.find(remote =>
+                        normalizeLocalName(remote.name) === normalizeLocalName(category.name)
+                    );
+                    if (!existing) throw error;
+                }
+            }
+            category.id = existing.id;
+        }
+
+        for (const pendingId of mobileStore.pendingCategoryDeletes) {
+            const id = String(pendingId).startsWith("name:")
+                ? remoteCategories.find(category =>
+                    normalizeLocalName(category.name) === String(pendingId).slice(5)
+                )?.id
+                : pendingId;
+            if (!id) continue;
+            try {
+                await remoteApi(`/api/categories/${encodeURIComponent(id)}`, { method: "DELETE" });
+            } catch (error) {
+                if (!(error instanceof ApiError) || error.status !== 404) throw error;
+            }
+        }
+        for (const id of mobileStore.pendingFairDeletes) {
+            try {
+                await remoteApi(`/api/fairs/${encodeURIComponent(id)}`, { method: "DELETE" });
+            } catch (error) {
+                if (!(error instanceof ApiError) || error.status !== 404) throw error;
+            }
+        }
+        for (const fair of mobileStore.fairs.filter(item => String(item.id).startsWith("offline-fair-"))) {
+            await remoteApi("/api/fairs", {
+                method: "POST",
+                body: JSON.stringify({
+                    clientId: fair.clientId,
+                    name: fair.name,
+                    budget: fair.budget,
+                    items: fair.items.map(item => ({
+                        name: item.name,
+                        category: item.category,
+                        quantity: item.quantity,
+                        unit: item.unit,
+                        unitPrice: item.unitPrice,
+                        purchased: item.purchased
+                    }))
+                })
+            });
+        }
+
+        const categoriesResult = await remoteApi("/api/categories");
+        const fairsResult = await remoteApi("/api/fairs");
+        const syncedFairs = [];
+        for (let index = 0; index < fairsResult.fairs.length; index += 5) {
+            const batch = fairsResult.fairs.slice(index, index + 5);
+            const details = await Promise.all(batch.map(fair =>
+                remoteApi(`/api/fairs/${encodeURIComponent(fair.id)}`)
+            ));
+            syncedFairs.push(...details.map(result => result.fair));
+        }
+
+        mobileStore.activeUser = user;
+        mobileStore.userMode = "cloud";
+        mobileStore.sessionActive = true;
+        mobileStore.cloudUserId = accountId;
+        if (mobileStore.draftHasChanges &&
+            (!mobileStore.draftOwnerId || mobileStore.draftOwnerId === "offline-local")) {
+            mobileStore.draftOwnerId = accountId;
+        }
+        mobileStore.categories = categoriesResult.categories;
+        mobileStore.fairs = syncedFairs.map(fair => normalizeStoredFair(fair));
+        mobileStore.pendingCategoryDeletes = [];
+        mobileStore.pendingFairDeletes = [];
+        mobileStore.pendingLogout = false;
+        mobileStore.syncRequired = false;
+        mobileStore.cacheComplete = true;
+        offlineMode = false;
+        persistMobileStore();
+        updateConnectionUI();
+    } catch (error) {
+        offlineMode = true;
+        updateConnectionUI();
+        throw error;
+    }
+}
+
+async function startOfflineMode() {
+    try {
+        if (!mobileStore) mobileStore = loadMobileStore();
+        const cloudUserMatches = mobileStore.userMode === "cloud" &&
+            mobileStore.activeUser &&
+            mobileStore.cloudUserId === String(mobileStore.activeUser.id);
+        if (!cloudUserMatches) {
+            mobileStore.activeUser = {
+                id: "offline-local",
+                name: "Minha conta offline",
+                email: "",
+                offline: true
+            };
+            mobileStore.userMode = "local";
+            mobileStore.syncRequired = true;
+        }
+        mobileStore.sessionActive = true;
+        offlineMode = true;
+        persistMobileStore();
+        await enterApplication(mobileStore.activeUser);
+        showToast("Modo offline ativo. Seus dados ficam salvos neste aparelho.");
+    } catch (error) {
+        showToast(error.message, true);
+    }
+}
+
+async function syncAccountNow() {
+    if (!mobileStore) return;
+    if (!navigator.onLine) {
+        showToast("Conecte-se à internet para sincronizar sua conta.", true);
+        return;
+    }
+    if (mobileStore.userMode === "cloud" && mobileStore.activeUser) {
+        try {
+            await syncOfflineDataToAccount(mobileStore.activeUser);
+            categories = mobileStore.categories;
+            renderCategories();
+            await loadHistory();
+            showToast("Seus dados foram sincronizados com a conta.");
+        } catch (error) {
+            showToast(error.message, true);
+        }
+        return;
+    }
+    showAuth();
+    showToast("Entre na sua conta para sincronizar os dados deste aparelho.");
+}
+
+async function handleMobileOnline() {
+    if (!isAndroidWebView || !mobileStore) return;
+    if (mobileStore.pendingLogout) {
+        try {
+            await remoteApi("/api/auth/logout", { method: "POST", body: "{}" });
+            mobileStore.pendingLogout = false;
+            persistMobileStore();
+        } catch (error) {
+            if (!(error instanceof TypeError)) showToast(error.message, true);
+            return;
+        }
+    }
+    if (!offlineMode || !mobileStore.sessionActive) return;
+    if (mobileStore.userMode !== "cloud" || !mobileStore.activeUser) {
+        showToast("Internet disponível. Entre na sua conta para sincronizar os dados locais.");
+        return;
+    }
+    try {
+        await syncOfflineDataToAccount(mobileStore.activeUser);
+        categories = mobileStore.categories;
+        renderCategories();
+        await loadHistory();
+        showToast("Dados offline sincronizados.");
+    } catch (error) {
+        showToast(error.message, true);
+    }
 }
 
 function showToast(message, isError = false) {
@@ -150,6 +815,7 @@ function escapeHTML(value) {
 function makeDefaultDraft() {
     localProductId = 0;
     return {
+        clientId: isAndroidWebView ? newClientId() : null,
         name: `Minha feira - ${new Date().toLocaleDateString("pt-BR")}`,
         budget: 0,
         items: initialProducts.map(([name, category, quantity, unit]) => ({
@@ -166,6 +832,12 @@ function makeDefaultDraft() {
 
 function markDraftChanged() {
     draftSaved = false;
+    if (isAndroidWebView && mobileStore) {
+        mobileStore.draft = JSON.parse(JSON.stringify(draft));
+        mobileStore.draftHasChanges = true;
+        mobileStore.draftOwnerId = String(mobileStore.activeUser?.id || "offline-local");
+        persistMobileStore();
+    }
     const button = byId("saveFairButton");
     button.disabled = false;
     button.textContent = "Finalizar e salvar feira";
@@ -318,10 +990,10 @@ function showAuth() {
     byId("authView").hidden = false;
     byId("appView").hidden = true;
     byId("accountBar").hidden = true;
-    byId("downloadApkButton").hidden = false;
+    byId("downloadApkButton").hidden = isAndroidWebView;
     byId("confirmEmailForm").hidden = true;
-    byId("twoFactorForm").hidden = true;
     byId("resetPasswordForm").hidden = true;
+    byId("offlineAccess").hidden = !isAndroidWebView;
     byId("loginForm").hidden = false;
     byId("registerForm").hidden = true;
     showAuthTab("login");
@@ -332,7 +1004,6 @@ function showAuthTab(tab) {
     byId("loginForm").hidden = !isLogin;
     byId("registerForm").hidden = isLogin;
     byId("confirmEmailForm").hidden = true;
-    byId("twoFactorForm").hidden = true;
     byId("resetPasswordForm").hidden = true;
     byId("loginTab").classList.toggle("is-active", isLogin);
     byId("registerTab").classList.toggle("is-active", !isLogin);
@@ -341,6 +1012,20 @@ function showAuthTab(tab) {
 }
 
 async function enterApplication(user) {
+    if (isAndroidWebView && mobileStore && !offlineMode &&
+        (mobileStore.syncRequired || !mobileStore.cacheComplete ||
+         mobileStore.cloudUserId !== String(user.id))) {
+        await syncOfflineDataToAccount(user);
+    }
+    if (isAndroidWebView && mobileStore) {
+        mobileStore.activeUser = user;
+        mobileStore.sessionActive = true;
+        if (!offlineMode) {
+            mobileStore.userMode = "cloud";
+            mobileStore.cloudUserId = String(user.id);
+        }
+        persistMobileStore();
+    }
     byId("userGreeting").textContent = `Olá, ${user.name}`;
     byId("authView").hidden = true;
     byId("appView").hidden = false;
@@ -350,10 +1035,26 @@ async function enterApplication(user) {
     const result = await api("/api/categories");
     categories = result.categories;
     renderCategories();
-    draft = makeDefaultDraft();
+    const savedDraft = isAndroidWebView ? mobileStore?.draft : null;
+    if (savedDraft && Array.isArray(savedDraft.items)) {
+        draft = savedDraft;
+        localProductId = draft.items.reduce((nextId, item) => {
+            const match = String(item.id).match(/^draft-(\d+)$/);
+            return match ? Math.max(nextId, Number(match[1]) + 1) : nextId;
+        }, 0);
+    } else {
+        draft = makeDefaultDraft();
+        if (isAndroidWebView && mobileStore) {
+            mobileStore.draft = JSON.parse(JSON.stringify(draft));
+            mobileStore.draftHasChanges = false;
+            mobileStore.draftOwnerId = String(user.id);
+            persistMobileStore();
+        }
+    }
     draftSaved = false;
     renderDraft();
     switchHub("fair");
+    updateConnectionUI();
 }
 
 async function loadHistory() {
@@ -527,18 +1228,6 @@ async function resendConfirmation() {
     }
 }
 
-async function verifyTwoFactor(event) {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.currentTarget));
-    try {
-        const result = await api("/api/auth/2fa/verify", { method: "POST", body: JSON.stringify(data) });
-        await enterApplication(result.user);
-        showToast("Você entrou na sua conta.");
-    } catch (error) {
-        showToast(error.message, true);
-    }
-}
-
 async function resetPassword(event) {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
@@ -560,17 +1249,6 @@ async function handleLogin(event) {
     try {
         const data = Object.fromEntries(new FormData(form));
         const result = await api("/api/auth/login", { method: "POST", body: JSON.stringify(data) });
-        if (result.requiresTwoFactor) {
-            byId("loginForm").hidden = true;
-            byId("twoFactorForm").hidden = false;
-            byId("twoFactorChallenge").value = result.challengeId;
-            byId("twoFactorMessage").textContent =
-                result.method === "email"
-                    ? "Digite o código enviado para seu e-mail."
-                    : "Digite o código do seu aplicativo autenticador.";
-            byId("twoFactorCode").focus();
-            return;
-        }
         if (result.requiresEmailConfirmation) {
             byId("confirmEmail").value = data.email;
             byId("loginForm").hidden = true;
@@ -633,6 +1311,7 @@ async function saveFair() {
     button.textContent = "Salvando...";
     try {
         const body = {
+            ...(isAndroidWebView ? { clientId: draft.clientId || newClientId() } : {}),
             name: draft.name.trim(),
             budget: Number(draft.budget),
             items: draft.items.map(item => ({
@@ -647,6 +1326,11 @@ async function saveFair() {
         if (!body.name) throw new Error("Dê um nome para esta feira antes de salvá-la.");
         await api("/api/fairs", { method: "POST", body: JSON.stringify(body) });
         draftSaved = true;
+        if (isAndroidWebView && mobileStore) {
+            mobileStore.draft = null;
+            mobileStore.draftHasChanges = false;
+            persistMobileStore();
+        }
         button.textContent = "Feira salva";
         byId("fairName").closest(".fair-title-row").querySelector(".draft-badge").innerHTML =
             "<span></span> Salva no histórico";
@@ -703,6 +1387,12 @@ function startNewFair() {
     if (!confirm("Começar uma nova feira? O rascunho atual não será salvo; as feiras já salvas continuam no histórico.")) return;
     draft = makeDefaultDraft();
     draftSaved = false;
+    if (isAndroidWebView && mobileStore) {
+        mobileStore.draft = JSON.parse(JSON.stringify(draft));
+        mobileStore.draftHasChanges = false;
+        mobileStore.draftOwnerId = String(mobileStore.activeUser?.id || "offline-local");
+        persistMobileStore();
+    }
     byId("productSearch").value = "";
     renderDraft();
     showToast("Nova feira pronta para organizar.");
@@ -846,34 +1536,15 @@ byId("loginForm").addEventListener("submit", handleLogin);
 byId("registerForm").addEventListener("submit", handleRegister);
 byId("confirmEmailForm").addEventListener("submit", confirmEmail);
 byId("resendConfirmationButton").addEventListener("click", resendConfirmation);
-byId("twoFactorForm").addEventListener("submit", verifyTwoFactor);
 byId("resetPasswordForm").addEventListener("submit", resetPassword);
 byId("forgotPasswordButton").addEventListener("click", () => {
     byId("loginForm").hidden = true;
     byId("resetPasswordForm").hidden = false;
     byId("resetEmail").value = byId("loginEmail").value;
 });
-byId("useRecoveryButton").addEventListener("click", async () => {
-    const email = byId("loginEmail").value || window.prompt("Informe seu e-mail:");
-    const password = window.prompt("Confirme sua senha:");
-    if (!email || !password) return;
-    try {
-        const result = await api("/api/auth/login/recovery", {
-            method: "POST",
-            body: JSON.stringify({ email, password })
-        });
-        byId("twoFactorChallenge").value = result.challengeId;
-        byId("twoFactorMessage").textContent = "Digite um código de recuperação.";
-    } catch (error) {
-        showToast(error.message, true);
-    }
-});
 byId("securityButton").addEventListener("click", openSecurity);
-byId("setupTotpButton").addEventListener("click", setupTotp);
-byId("confirmTotpButton").addEventListener("click", confirmTotp);
-byId("enableEmail2faButton").addEventListener("click", enableEmail2fa);
-byId("disable2faButton").addEventListener("click", disable2fa);
-byId("generateRecoveryButton").addEventListener("click", generateRecoveryCodes);
+byId("offlineAccessButton").addEventListener("click", startOfflineMode);
+byId("syncAccountButton").addEventListener("click", syncAccountNow);
 byId("revokeOthersButton").addEventListener("click", async () => {
     try {
         await api("/api/auth/sessions/revoke-others", { method: "POST", body: "{}" });
@@ -929,6 +1600,20 @@ byId("categoryList").addEventListener("click", event => {
     if (button) deleteCategory(button.dataset.deleteCategory);
 });
 byId("productList").addEventListener("change", updateProduct);
+byId("productList").addEventListener("input", event => {
+    if (!isAndroidWebView || !draft) return;
+    const control = event.target.closest("[data-field]");
+    const row = control?.closest("[data-product-id]");
+    if (!control || !row) return;
+    const item = draft.items.find(product => String(product.id) === row.dataset.productId);
+    if (!item) return;
+    const field = control.dataset.field;
+    if (control.type === "checkbox") item[field] = control.checked;
+    else if (control.type === "number") item[field] = Number(control.value);
+    else item[field] = control.value;
+    markDraftChanged();
+    renderSummary();
+});
 byId("productList").addEventListener("click", event => {
     const button = event.target.closest("[data-delete-product]");
     if (button) deleteDraftProduct(button.dataset.deleteProduct);
@@ -957,15 +1642,18 @@ byId("historyList").addEventListener("click", event => {
 });
 byId("compareButton").addEventListener("click", runComparison);
 
+window.addEventListener("offline", () => {
+    if (!isAndroidWebView || !mobileStore?.sessionActive) return;
+    offlineMode = true;
+    updateConnectionUI();
+    showToast("Sem internet. O aplicativo continuará usando os dados deste aparelho.");
+});
+window.addEventListener("online", handleMobileOnline);
+
 async function openSecurity() {
     document.querySelectorAll(".hub-panel").forEach(panel => panel.hidden = true);
     byId("securityHub").hidden = false;
     try {
-        const status = await api("/api/auth/2fa/status");
-        byId("twoFactorStatus").textContent =
-            status.totp_enabled ? "Aplicativo autenticador ativado."
-            : status.email_2fa_enabled ? "E-mail ativado como segundo fator."
-            : "Nenhum segundo fator ativado.";
         const result = await api("/api/auth/sessions");
         byId("sessionList").innerHTML = result.sessions.map(session =>
             `<article class="category-chip">${escapeHtml(session.user_agent || "Dispositivo desconhecido")} · último acesso ${new Date(session.last_seen_at).toLocaleString("pt-BR")}
@@ -976,74 +1664,27 @@ async function openSecurity() {
     }
 }
 
-async function setupTotp() {
-    try {
-        const result = await api("/api/auth/2fa/totp/setup", { method: "POST", body: "{}" });
-        byId("totpSecret").textContent = result.secret;
-        byId("totpQr").src = result.qrCode;
-        byId("totpSetup").hidden = false;
-    } catch (error) {
-        showToast(error.message, true);
-    }
-}
-
-async function confirmTotp() {
-    const secret = byId("totpSecret").textContent;
-    const code = byId("totpVerifyCode").value;
-    try {
-        await api("/api/auth/2fa/totp/enable", {
-            method: "POST",
-            body: JSON.stringify({ secret, code })
-        });
-        byId("totpSetup").hidden = true;
-        showToast("Aplicativo autenticador ativado.");
-        openSecurity();
-    } catch (error) {
-        showToast(error.message, true);
-    }
-}
-
-async function enableEmail2fa() {
-    const password = window.prompt("Confirme sua senha:");
-    if (!password) return;
-    try {
-        await api("/api/auth/2fa/email/enable", { method: "POST", body: JSON.stringify({ password }) });
-        showToast("Segundo fator por e-mail ativado.");
-        openSecurity();
-    } catch (error) {
-        showToast(error.message, true);
-    }
-}
-
-async function disable2fa() {
-    const password = window.prompt("Confirme sua senha para desativar o 2FA:");
-    if (!password) return;
-    try {
-        await api("/api/auth/2fa/disable", { method: "POST", body: JSON.stringify({ password }) });
-        showToast("2FA desativado.");
-        openSecurity();
-    } catch (error) {
-        showToast(error.message, true);
-    }
-}
-
-async function generateRecoveryCodes() {
-    const password = window.prompt("Confirme sua senha:");
-    if (!password) return;
-    try {
-        const result = await api("/api/auth/recovery-codes", {
-            method: "POST",
-            body: JSON.stringify({ password })
-        });
-        byId("recoveryCodes").textContent = result.codes.join("\n");
-        byId("recoveryCodes").hidden = false;
-        showToast("Guarde estes códigos; eles não serão exibidos novamente.");
-    } catch (error) {
-        showToast(error.message, true);
-    }
-}
-
 async function initialize() {
+    if (isAndroidWebView) {
+        try {
+            mobileStore = loadMobileStore();
+        } catch (error) {
+            showAuth();
+            showToast(error.message, true);
+            return;
+        }
+        if (mobileStore.pendingLogout && navigator.onLine) {
+            try {
+                await remoteApi("/api/auth/logout", { method: "POST", body: "{}" });
+            } catch (error) {
+                if (!(error instanceof TypeError)) showToast(error.message, true);
+            }
+        }
+        if (mobileStore.pendingLogout) {
+            showAuth();
+            return;
+        }
+    }
     if (new URLSearchParams(location.search).get("passwordChanged") === "1") {
         showToast("Senha alterada com sucesso. Entre novamente.");
     }
