@@ -96,6 +96,48 @@ test("API de feira, autenticacao, historico e isolamento entre contas", {
     });
     assert.equal(login.response.status, 200);
     assert.ok(login.cookie.includes("feira_session="));
+
+    const firstUserRecord = await pool.query("SELECT id FROM users WHERE email=$1", [firstUser.email]);
+    const loginChallengeCount = await pool.query(
+        "SELECT COUNT(*) FROM login_challenges WHERE user_id=$1",
+        [firstUserRecord.rows[0].id]
+    );
+    const previousEmailConfig = Object.fromEntries(
+        ["EMAIL_MODE","RESEND_API_KEY","EMAIL_FROM"].map(name => [name,process.env[name]])
+    );
+    try {
+        process.env.EMAIL_MODE = "api";
+        delete process.env.RESEND_API_KEY;
+        delete process.env.EMAIL_FROM;
+        const unavailableEmail2faSetup = await request("/api/auth/2fa/email/enable", {
+            method: "POST",
+            cookie: firstUser.cookie,
+            body: JSON.stringify({ password: "Test-password-123" })
+        });
+        assert.equal(unavailableEmail2faSetup.response.status, 503);
+        await pool.query("UPDATE users SET email_2fa_enabled=TRUE WHERE id=$1", [firstUserRecord.rows[0].id]);
+        const unavailableEmail2fa = await request("/api/auth/login", {
+            method: "POST",
+            body: JSON.stringify({
+                email: firstUser.email,
+                password: "Test-password-123"
+            })
+        });
+        assert.equal(unavailableEmail2fa.response.status, 503);
+        assert.match(unavailableEmail2fa.body.error, /e-mail nao esta configurado/);
+        const challengeCountAfterLogin = await pool.query(
+            "SELECT COUNT(*) FROM login_challenges WHERE user_id=$1",
+            [firstUserRecord.rows[0].id]
+        );
+        assert.equal(challengeCountAfterLogin.rows[0].count, loginChallengeCount.rows[0].count);
+    } finally {
+        await pool.query("UPDATE users SET email_2fa_enabled=FALSE WHERE id=$1", [firstUserRecord.rows[0].id]);
+        for (const [name,value] of Object.entries(previousEmailConfig)) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+    }
+
     const profile = await request("/api/auth/me", { cookie: login.cookie });
     assert.equal(profile.response.status, 200);
     assert.equal(profile.body.user.email, firstUser.email);

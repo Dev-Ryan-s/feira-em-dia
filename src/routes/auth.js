@@ -176,6 +176,9 @@ router.post("/2fa/email/enable", authenticate, async (req,res,next) => {
         if (!found.rows[0] || !await bcrypt.compare(password,found.rows[0].password_hash)) {
             return res.status(401).json({error:"Reautenticacao necessaria."});
         }
+        if (!isEmailDeliveryAvailable()) {
+            return res.status(503).json({error:"Envio do codigo de verificacao por e-mail nao esta configurado."});
+        }
         await pool.query("UPDATE users SET email_2fa_enabled=TRUE,two_factor_method='email' WHERE id=$1",[req.user.id]);
         await revokeSessions(pool,req.user.id);
         await audit(pool,req.user.id,"email_2fa_enabled",req);
@@ -583,23 +586,43 @@ router.post("/login", async (req,res,next) => {
         if (!user.email_confirmed_at) return res.status(403).json({error:"Confirme seu email antes de entrar."});
         if (user.totp_enabled || user.email_2fa_enabled) {
             const method = user.totp_enabled ? "totp" : "email";
+            if (method === "email" && !isEmailDeliveryAvailable()) {
+                await audit(pool,user.id,"login_2fa_email_unavailable",req);
+                return res.status(503).json({error:"Envio do codigo de verificacao por e-mail nao esta configurado."});
+            }
             const id = crypto.randomUUID();
-            await pool.query(
-                "INSERT INTO login_challenges (id,user_id,method,expires_at) VALUES ($1,$2,$3,NOW()+INTERVAL '10 minutes')",
-                [id,user.id,method]
-            );
+            let emailChallenge = null;
+            const client = await pool.connect();
+            try {
+                await client.query("BEGIN");
+                await client.query(
+                    "INSERT INTO login_challenges (id,user_id,method,expires_at) VALUES ($1,$2,$3,NOW()+INTERVAL '10 minutes')",
+                    [id,user.id,method]
+                );
+                if (method === "email") {
+                    emailChallenge = await createChallenge(client,user.id,"login_2fa_email",5*60*1000,req);
+                }
+                await client.query("COMMIT");
+            } catch (error) {
+                await client.query("ROLLBACK");
+                throw error;
+            } finally {
+                client.release();
+            }
             if (method === "email") {
-                const client = await pool.connect();
                 try {
-                    await client.query("BEGIN");
-                    const challenge = await createChallenge(client,user.id,"login_2fa_email",5*60*1000,req);
-                    await client.query("COMMIT");
                     await sendEmail({
                         to:user.email,
                         subject:"Codigo de acesso - Feira em Dia",
-                        text:`Seu codigo de segundo fator e ${challenge.code}. Ele expira em 5 minutos.`
-                    }).catch(() => audit(pool,user.id,"email_delivery_failed",req));
-                } finally { client.release(); }
+                        text:`Seu codigo de segundo fator e ${emailChallenge.code}. Ele expira em 5 minutos.`
+                    });
+                } catch (error) {
+                    console.error("Falha ao enviar o codigo de 2FA por e-mail:", error.message);
+                    await pool.query("UPDATE login_challenges SET consumed_at=NOW() WHERE id=$1",[id]);
+                    await pool.query("UPDATE security_challenges SET invalidated_at=NOW() WHERE id=$1",[emailChallenge.id]);
+                    await audit(pool,user.id,"email_delivery_failed",req);
+                    return res.status(503).json({error:"Nao foi possivel enviar o codigo para seu e-mail. Tente novamente mais tarde."});
+                }
             }
             await audit(pool,user.id,"login_2fa_started",req);
             return res.status(202).json({requiresTwoFactor:true,challengeId:id,method});
